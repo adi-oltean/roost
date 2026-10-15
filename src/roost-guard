@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""Refuse the shell commands a person would refuse anyway, before anyone is asked.
+
+An agent proposes `cd x && git status`, or a four-stage pipeline, or a
+heredoc. The workspace's rules say: not that — write a script under tmp/ and
+run it, or use `git -C`, or use the file tools. The agent cannot know that
+until somebody says so, so the session stops and waits. On a machine nobody
+is watching that wait is hours long, and it ends with the answer everyone
+knew in advance: no.
+
+This is a PreToolUse hook. Both Claude Code and codex run one before a tool
+call and let it block the call outright, handing the reason back to the model
+instead of to a person. The refusal is instant, the session keeps going, and
+the reason says what to do instead — which is the part that makes the next
+attempt right rather than merely different.
+
+    stdin   the hook payload as JSON (either agent's shape)
+    stdout  a decision, as JSON, for the agent that understands it
+    stderr  the same reason in prose, for the agent that reads exit code 2
+    exit    0 with a JSON decision, or 2 to block with the stderr text
+
+Run it with no stdin to see what it would do:
+
+    echo 'cd /tmp && ls' | ./roost-guard --explain
+    ./roost-guard --test          # the rules, against the cases they are for
+    ./roost-guard --install       # what to add to which config file
+"""
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+HOME = Path(os.path.expanduser("~"))
+LOG = HOME / ".roost" / "guard.jsonl"
+POLICY_FILES = [HOME / ".roost" / "guard.json", Path(".roost-guard.json")]
+
+# A rule fires on the command as written, says why, and says what to do
+# instead. The second half matters more than the first: an agent told only
+# "no" tries a spelling variant, and the session is stuck again in ten
+# seconds. An agent told "write tmp/ro/check.sh and run it" is unstuck.
+DENY = "deny"
+ASK = "ask"
+ALLOW = "allow"
+
+FILTERS = {"head", "tail", "grep", "wc", "sort", "uniq", "jq", "cut"}
+READ_TOOLS = {"cat", "head", "tail", "sed", "awk", "cut", "find", "rg", "grep"}
+DESTRUCTIVE = [
+    ("rm", lambda w: w[:1] == ["rm"]),
+    ("git rm", lambda w: w[:2] == ["git", "rm"]),
+    ("git reset --hard", lambda w: w[:2] == ["git", "reset"] and "--hard" in w),
+    ("git clean", lambda w: w[:2] == ["git", "clean"]),
+    ("git push --force", lambda w: w[:2] == ["git", "push"]
+     and ("--force" in w or "-f" in w or any(x.startswith("--force-with") for x in w))),
+    ("git stash drop", lambda w: w[:3] == ["git", "stash", "drop"]),
+    ("git checkout --", lambda w: w[:2] == ["git", "checkout"] and "--" in w),
+]
+
+
+def scan(cmd):
+    """Where the shell operators are, ignoring the ones inside quotes.
+
+    A regex over the whole string calls `grep 'a && b'` a compound command
+    and refuses it, which teaches an agent that the rule is arbitrary. This
+    walks the string instead, so only operators the shell would act on
+    count."""
+    ops = []                      # (operator, index)
+    i, n = 0, len(cmd)
+    quote = None                  # "'", '"' or None
+    while i < n:
+        c = cmd[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            elif quote == '"' and cmd.startswith("$(", i):
+                ops.append(("$(", i))          # substitution is live in ""
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 < n and cmd[i + 1] in ";|&<>":
+                ops.append(("\\" + cmd[i + 1], i))     # find -exec … \;
+            i += 2
+            continue
+        for op in ("<<<", "<<", "&&", "||", ">>", "2>&1", "$(", "`", ";", "|", ">", "<"):
+            if cmd.startswith(op, i):
+                # "|" inside "||" is already taken; ">" inside "2>&1" too
+                ops.append((op, i))
+                i += len(op) - 1
+                break
+        i += 1
+    return ops
+
+
+def words(cmd):
+    """The command's own words, up to the first operator."""
+    cut = len(cmd)
+    for op, at in scan(cmd):
+        cut = min(cut, at)
+    head = cmd[:cut].strip()
+    out, cur, quote = [], "", None
+    for c in head:
+        if quote:
+            if c == quote:
+                quote = None
+            else:
+                cur += c
+        elif c in "'\"":
+            quote = c
+        elif c.isspace():
+            if cur:
+                out.append(cur)
+                cur = ""
+        else:
+            cur += c
+    if cur:
+        out.append(cur)
+    # `env A=b cmd`, `sudo cmd`, `time cmd`: the real command is behind them
+    while out and ("=" in out[0] or out[0] in ("env", "time", "nohup")):
+        out = out[1:]
+    return out
+
+
+def segments(cmd, ops):
+    """The commands on either side of the top-level pipes."""
+    cuts = [at for op, at in ops if op == "|"]
+    parts, last = [], 0
+    for at in cuts:
+        parts.append(cmd[last:at])
+        last = at + 1
+    parts.append(cmd[last:])
+    return parts
+
+
+def inline_program(w):
+    """A python given its program as -c, wherever the -c falls among its
+    options: `python3 -c ...`, and equally `python3 -I -c ...`, `python3
+    -Ic ...`, `python3.12 -B -c ...`. Only the first two words were looked
+    at, and `python3 -I -c "..."` went past the rule to a person."""
+    if not w or not re.fullmatch(r"(.*/)?python(\d+(\.\d+)*)?", w[0]):
+        return False
+    args = iter(w[1:])
+    for a in args:
+        if a == "--" or not a.startswith("-"):
+            return False              # the options end: a script
+        if a.startswith("--"):
+            continue
+        flags = a[1:]
+        for i, ch in enumerate(flags):
+            if ch == "c":
+                return True
+            if ch == "m":
+                return False          # a module: what follows is its own
+            if ch in "WX":            # takes a value: the rest, or the next word
+                if i == len(flags) - 1:
+                    next(args, None)
+                break
+    return False
+
+
+SCRIPT_PATH = re.compile(r"(^|/)tmp/(ro|ra|rw|danger)/[^/]")
+INTERPRETERS = re.compile(r"(.*/)?(bash|sh|node|python(\d+(\.\d+)*)?)")
+# The two the instructions themselves prescribe as plain commands: git -C,
+# git commit -F, gh pr create --body-file. Everything else goes in a script.
+PLAIN_ALLOWED = {"git", "gh"}
+
+
+def script_call(w):
+    """A script under tmp/ro, tmp/ra, tmp/rw or tmp/danger, run directly or
+    through bash, sh, node or a python (options before the script allowed)."""
+    if not w:
+        return False
+    if SCRIPT_PATH.search(w[0]):
+        return True
+    if not INTERPRETERS.fullmatch(w[0]):
+        return False
+    args = iter(w[1:])
+    for a in args:
+        if a in ("-W", "-X"):
+            next(args, None)              # an option that takes the next word
+            continue
+        if a.startswith("-"):
+            if a in ("-c", "-m") or (a[1:2] != "-" and ("c" in a[1:] or "m" in a[1:])):
+                return False              # a program or a module, not a script
+            continue
+        return bool(SCRIPT_PATH.search(a))
+    return False
+
+
+def judge(cmd, policy):
+    """(decision, rule, reason) for one command line."""
+    ops = [op for op, _ in scan(cmd)]
+    w = words(cmd)
+    off = policy.get("off", [])
+
+    def on(rule):
+        return rule not in off
+
+    # A command that is already the sanctioned shape is not worth parsing
+    # further: the whole point of the rules is to arrive here. Only on its
+    # own: `bash tmp/ro/x.sh && rm -rf …` went straight through this.
+    if script_call(w) and not ops:
+        return ALLOW, "", ""
+
+    if on("destructive"):
+        for name, match in DESTRUCTIVE:
+            if match(w):
+                return (ASK, "destructive",
+                        "%s is destructive, so it is not something a policy can "
+                        "wave through: this is the prompt that should reach a "
+                        "person. If they did ask for it, they will say yes." % name)
+
+    if on("compound") and any(o in ("&&", "||", ";") for o in ops):
+        alt = ""
+        if w[:1] == ["cd"] and "git" in cmd:
+            alt = " For git in another folder, `git -C <path> <subcommand>` is one command."
+        return (DENY, "compound",
+                "Two commands joined by && || or ; are one approval prompt for "
+                "an unreviewable whole. Send them as separate tool calls, or, if "
+                "they belong together, put them in a script under tmp/ro (read "
+                "only) or tmp/rw (changes something) and run `bash tmp/ro/<name>.sh`."
+                + alt)
+
+    if on("substitution") and any(o in ("$(", "`") for o in ops):
+        return (DENY, "substitution",
+                "Command substitution has to be read as a whole to be judged, so "
+                "it always asks. Put the pipeline in a script under tmp/ro and run "
+                "the script; its name is what gets approved, once.")
+
+    if on("heredoc") and any(o in ("<<", "<<<") for o in ops):
+        return (DENY, "heredoc",
+                "A heredoc makes the command unreadable in the prompt. Write the "
+                "file with the Write tool, then run it.")
+
+    if on("redirect") and any(o in (">", ">>", "<", "2>&1") for o in ops):
+        return (DENY, "redirect",
+                "Redirection writes files that nobody reviewed. Use the Write "
+                "tool for a file, or a script under tmp/ if the command itself "
+                "must produce one. To drop stderr, leave it: it goes to the "
+                "terminal, not into the answer.")
+
+    if on("escaped") and any(o.startswith("\\") for o in ops):
+        return (DENY, "escaped",
+                "A backslash-escaped operator (\\; \\|) reads as an injection "
+                "attempt to every reviewer, human or not. A script under tmp/ro "
+                "does the same work and can be read.")
+
+    pipes = [o for o in ops if o == "|"]
+    if pipes and on("pipes"):
+        parts = segments(cmd, scan(cmd))
+        tails = [words(p) for p in parts[1:]]
+        simple = all(t and t[0] in FILTERS for t in tails)
+        if len(pipes) > 1 or not simple:
+            return (DENY, "pipes",
+                    "One pipe into head, tail, grep or wc is fine; a chain is a "
+                    "program. Write it as a script under tmp/ro and run that — "
+                    "then it is reviewable once instead of every time.")
+
+    if on("read-tools") and w and w[0] in READ_TOOLS:
+        return (DENY, "read-tools",
+                "%s as the command itself is what the file tools are for: Read "
+                "for a file, Grep for a search, Glob for names. They need no "
+                "approval and they do not truncate. If it really has to be the "
+                "shell, put it in tmp/ro/<name>.sh." % w[0])
+
+    if on("python-c") and inline_program(w):
+        return (DENY, "python-c",
+                "`python3 -c` puts a program inside a command line, with two "
+                "levels of quoting for a person to check. Write tmp/ro/<name>.py "
+                "and run `python3 tmp/ro/<name>.py`.")
+
+    # Scripts, not one-off commands -- any one-off, not only the shapes
+    # above. A single plain command (`prlimit ... lean T.lean`) passed every
+    # rule here and was asked of a person instead.
+    if on("one-off") and w and not script_call(w) and w[0] not in PLAIN_ALLOWED:
+        return (DENY, "one-off",
+                "`%s` is a one-off command; every command here goes through a "
+                "script: tmp/ro for read-only checks, tmp/ra for one that only "
+                "adds new files, tmp/rw for one that changes things." % w[0])
+
+    return ALLOW, "", ""
+
+
+def load_policy():
+    """Machine policy, then project policy; later files win."""
+    policy = {"off": [], "escalate_after": None, "window_minutes": 10}
+    for p in POLICY_FILES:
+        try:
+            policy.update(json.loads(p.read_text()))
+        except (OSError, ValueError):
+            pass
+    return policy
+
+
+def recent_denials(session, rule, policy):
+    """How many times this session has just been told this same thing.
+
+    An agent that cannot find another way will try the same shape again, and
+    a hook that says no forever is its own kind of stuck session. After a few
+    rounds the decision becomes "ask", which is the point at which a person
+    genuinely is the fastest way forward."""
+    window = time.time() - 60 * policy.get("window_minutes", 10)
+    n = 0
+    try:
+        with LOG.open() as fh:
+            for line in fh.readlines()[-400:]:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("session") == session and r.get("rule") == rule \
+                   and r.get("at", 0) > window:
+                    n += 1
+    except OSError:
+        pass
+    return n
+
+
+CAP = 4 << 20                      # and one previous file: 8 MB in all
+
+
+def log(rec):
+    try:
+        LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if LOG.exists() and LOG.stat().st_size > CAP:
+            LOG.replace(LOG.with_suffix(".jsonl.old"))
+        with LOG.open("a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+SHELLS = {"bash", "sh", "zsh", "dash", "/bin/bash", "/bin/sh", "/usr/bin/bash"}
+
+
+def unwrap(cmd):
+    """`bash -lc "<command>"` is the wrapper an agent runs things through;
+    what matters is the command inside it."""
+    for _ in range(3):                            # -lc inside -lc, rarely
+        w = words(cmd)
+        if len(w) >= 3 and w[0] in SHELLS and w[1].startswith("-") \
+           and "c" in w[1].lstrip("-"):
+            inner = cmd.split(w[1], 1)[1].strip()
+            if inner[:1] in ("'", '"') and inner[-1:] == inner[:1]:
+                inner = inner[1:-1]
+            if not inner:
+                break
+            cmd = inner
+            continue
+        break
+    return cmd
+
+
+def payload_command(data):
+    """The command, out of either agent's payload shape."""
+    if not isinstance(data, dict):
+        return "", "", ""
+    ti = data.get("tool_input")
+    ti = ti if isinstance(ti, dict) else {}
+    cmd = ti.get("command") or data.get("command") or ""
+    if isinstance(cmd, list):                     # argv form: bash -lc "..."
+        parts = [str(x) for x in cmd]
+        if len(parts) >= 3 and parts[0] in SHELLS and parts[1].startswith("-"):
+            cmd = parts[-1]
+        else:
+            cmd = " ".join(parts)
+    cmd = unwrap(str(cmd))
+    name = data.get("tool_name") or data.get("tool") or ""
+    return (str(cmd), str(name),
+            str(data.get("session_id") or data.get("session") or ""),
+            str(data.get("cwd") or ""))
+
+
+# Said to the agent with every refusal of a bad-form command, in the words of
+# the person it would otherwise have asked.
+NOTE = (" Please follow the instructions: put this command in a script under "
+        "tmp/ro (read-only checks), tmp/ra (only adds new files) or tmp/rw "
+        "(changes something) and run it as `bash tmp/ro/<name>.sh`. Are the "
+        "instructions not clear?")
+
+
+def decide(cmd, session, policy):
+    """A bad-form command is refused, always, with the reason and the note.
+
+    It used to become a question after three refusals in ten minutes -- so a
+    session that kept trying the same shape ended up waiting on a person, who
+    had to answer "no" by hand to exactly what the guard exists to refuse.
+    Refused it stays; the count goes into the reason instead. A machine that
+    wants the old escalation sets "escalate_after" in its policy."""
+    decision, rule, reason = judge(cmd, policy)
+    if decision == DENY:
+        reason += NOTE
+        seen = recent_denials(session, rule, policy)
+        after = policy.get("escalate_after")
+        if isinstance(after, int) and after > 0 and seen >= after:
+            decision = ASK
+            reason += (" (Asked to stop doing this %d times already, so this one "
+                       "goes to a person.)" % seen)
+        elif seen:
+            reason += (" This is refusal %d of this kind in %d minutes; read the "
+                       "Bash rules in CLAUDE.md before the next command."
+                       % (seen + 1, policy.get("window_minutes", 10)))
+    return decision, rule, reason
+
+
+def main(argv):
+    policy = load_policy()
+
+    if "--test" in argv:
+        return selftest(policy)
+    if "--install" in argv:
+        print(INSTALL)
+        return 0
+
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    explain = "--explain" in argv
+    cwd = ""
+    try:
+        data = json.loads(raw)
+        cmd, tool, session, cwd = payload_command(data)
+    except ValueError:
+        cmd, tool, session = unwrap(raw.strip()), "Bash", ""   # --explain
+
+    if not cmd or (tool and tool not in ("Bash", "shell", "exec", "local_shell")):
+        return 0                                          # not ours to judge
+
+    decision, rule, reason = decide(cmd, session, policy)
+    if decision != ALLOW:
+        log({"at": time.time(), "session": session, "cwd": cwd,
+             "rule": rule, "decision": decision, "cmd": cmd[:400]})
+
+    if explain:
+        print("%-6s %-13s %s" % (decision, rule or "-", reason or "(allowed)"))
+        return 0
+    if decision == ALLOW:
+        return 0
+
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason}}))
+    if decision == DENY and "--exit2" in argv:
+        sys.stderr.write(reason + "\n")
+        return 2
+    return 0
+
+
+CASES = [
+    # (command, expected decision, note)
+    ("ls", DENY, "a one-off, however plain"),
+    ("prlimit --as=4294967296 /opt/lean/bin/lean /tmp/x/T.lean", DENY, "the one a person was asked"),
+    ("sed -n '1,9p' notes.md", DENY, "a one-off read"),
+    ("bash tests/browser.sh", DENY, "a script, but not under tmp/"),
+    ("git -C ../other status", ALLOW, "git elsewhere, one command"),
+    ("gh pr create --body-file tmp/pr-body.txt", ALLOW, "gh, as prescribed"),
+    ("bash tmp/ro/check.sh", ALLOW, "the sanctioned shape"),
+    ("bash tmp/ra/add-run.sh", ALLOW, "an appending script"),
+    ("python3 -B tmp/ro/check.py arg", ALLOW, "a python script, with an option first"),
+    (".venv/bin/python tmp/ro/check.py", ALLOW, "a venv's python"),
+    ("tmp/rw/fix.sh", ALLOW, "a script run directly"),
+    ("/home/u/repo/tmp/ro/check.sh", ALLOW, "a script by absolute path"),
+    ("bash tmp/ro/x.sh && rm -rf build", DENY, "a script with something chained on"),
+    ("cat notes.md | head -20", DENY, "cat is the file tools' job"),
+    ("git log --oneline | head -5", ALLOW, "one filter pipe"),
+    ("ps aux | grep x | grep -v grep | awk '{print $2}'", DENY, "a pipeline"),
+    ("cd /tmp && ls", DENY, "two commands"),
+    ("ls; pwd", DENY, "two commands, other spelling"),
+    ("echo $(date)", DENY, "substitution"),
+    ("echo `date`", DENY, "substitution, backticks"),
+    ("python3 -c 'import os; print(os.getcwd())'", DENY, "a program in a flag"),
+    ("python3 -I -c \"import json;print(1)\"", DENY, "-c after another option"),
+    ("python3 -Ic 'print(1)'", DENY, "-c joined to another option"),
+    ("python3.12 -B -c 'print(1)'", DENY, "a versioned python"),
+    ("/usr/bin/python3 -c 'print(1)'", DENY, "python by path"),
+    ("python3 -m json.tool -c x", DENY, "a module: a one-off too"),
+    ("python3 tmp/ro/check.py -c 3", ALLOW, "-c belonging to a script"),
+    ("python3 -W ignore tmp/ro/check.py", ALLOW, "an option with a value, then a script"),
+    ("python3 -W ignore -c 'print(1)'", DENY, "-c after an option with a value"),
+    ("cat > file.txt", DENY, "redirect"),
+    ("python3 - <<'EOF'\nprint(1)\nEOF", DENY, "heredoc"),
+    ("find . -name '*.tmp' -exec rm {} \\;", DENY, "escaped operator"),
+    ("rm -rf build", ASK, "destructive: a person should see this"),
+    ("git push --force origin main", ASK, "destructive"),
+    ("grep -r 'a && b' .", DENY, "grep is the Grep tool's job"),
+    ("git log --grep 'a && b'", ALLOW, "operators inside quotes are text"),
+    ("git commit -m \"one | two\"", ALLOW, "quoted pipe is text"),
+    ("git commit -F tmp/commit-msg.txt", ALLOW, "the sanctioned commit shape"),
+    ("npm test", DENY, "ordinary work, still a one-off"),
+    ("tail -5 server.log", DENY, "tail is the Read tool's job"),
+    ("bash -lc 'ps aux | grep x | wc -l'", DENY, "judged inside the wrapper"),
+    ("bash -lc 'npm test'", DENY, "a one-off inside a wrapper"),
+    ("bash -lc 'bash tmp/ro/check.sh'", ALLOW, "a script inside a wrapper"),
+]
+
+
+def selftest(policy):
+    bad = 0
+    for cmd, want, note in CASES:
+        got, rule, _ = judge(unwrap(cmd), policy)
+        ok = got == want
+        bad += not ok
+        print("  %-5s %-6s %-11s %s" % ("ok" if ok else "FAIL", got, rule or "-",
+                                        note if ok else "%s  <%s>" % (note, cmd)))
+    print("  %d case%s, %d failed" % (len(CASES), "" if len(CASES) == 1 else "s", bad))
+    return 1 if bad else 0
+
+
+INSTALL = """\
+roost-guard is a PreToolUse hook. Wire it into whichever agents you run; it
+needs no daemon and keeps no state beyond ~/.roost/guard.jsonl.
+
+Claude Code — ~/.claude/settings.json (or .claude/settings.json per project):
+
+  {
+    "hooks": {
+      "PreToolUse": [
+        { "matcher": "Bash",
+          "hooks": [ { "type": "command",
+                       "command": "/path/to/roost/src/roost-guard" } ] }
+      ]
+    }
+  }
+
+  It takes effect on the next tool call; no restart. `/hooks` lists what is
+  registered, and `claude --debug` shows a hook that is failing.
+
+codex — ~/.codex/config.toml:
+
+  [[hooks.PreToolUse]]
+  matcher = "shell"
+  [[hooks.PreToolUse.hooks]]
+  type = "command"
+  command = "/path/to/roost/src/roost-guard --exit2"
+
+Then try it:
+
+  echo 'cd /tmp && ls' | ./roost-guard --explain
+  ./roost-guard --test
+
+Turn a rule off in ~/.roost/guard.json (per machine) or .roost-guard.json
+(per project):
+
+  { "off": ["read-tools"], "escalate_after": 3, "window_minutes": 10 }
+"""
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

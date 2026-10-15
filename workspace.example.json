@@ -1,0 +1,78 @@
+{
+  "_what": "The format of workspace.json, which records what exists on one machine, who may write it, and which shared areas are indexed. Copy this, fill it in, and keep the result out of git: it names projects and a home directory. Validate with `python3 check-workspace.py`.",
+  "_design": "docs/slabs-and-isolation.md explains why this is a mount table rather than a policy file.",
+
+  "src": "/home/<user>/src",
+
+  "_sessions": "One entry per session. Each session path is its own git repository, which makes the writable unit obvious: a session may write its own path and nothing else. 'card' is the dashboard's short name when it has one. 'state' is declared by a person -- see frozen, below.",
+  "sessions": [
+    {"path": "project-a",              "card": "a",    "state": "active"},
+    {"path": "project-b",              "card": null,   "state": "active", "role": "indexer"},
+    {"path": "project-b/subproject",   "card": "sub",  "state": "active"},
+    {"path": "project-c",              "card": null,   "state": "frozen"}
+  ],
+
+  "_nesting": "Session repositories that live inside another session's working tree. The parent gets its tree writable and these are re-bound read-only on top; without that, a parent can rewrite a child that has its own remote. List the children under the parent that contains them.",
+  "nested": {
+    "project-b": ["project-b/subproject"]
+  },
+
+  "_frozen": "Finished projects: readable, never writable, including by their own session. This cannot be inferred from git activity -- a project can be committed to days before being abandoned, and a dormancy rule will flag a different set entirely. A person declares it, with the date and who said so.",
+  "_frozen_persistence": "This list IS the record, so keep this file in a private repository with a remote -- a machine map that exists only on the machine it describes survives nothing. Do NOT record the state inside the projects themselves: a finished project is usually an archived one, and the declaration that a repository should never change again cannot sensibly be a commit to that repository. A directory inside a frozen project is frozen with it.",
+  "frozen": {
+    "project-c": "abandoned (owner, YYYY-MM-DD). Still read by project-a, so it stays readable."
+  },
+
+  "_shared_state": "Areas more than one session touches. Each needs an owner, a class, and an honest answer to what happens if it is lost.",
+  "_deposit_protocol": "Where several sessions must contribute, they write to an INBOX and never to the shared store; one session ingests and is the store's single writer. The dropbox is append-only by nature -- every write creates a new file -- so contributors cannot stomp each other, and the store keeps one writer. Give contributors rw on the inbox and r on the store. Where items have a natural stable id, make it the directory name: two sessions contributing the same item then write identical bytes, which is idempotent rather than a conflict.",
+  "shared_state": {
+    "<store-name>": {
+      "path": "project-b/store",
+      "kind": "blob",
+      "class": "external -- fetched from elsewhere, therefore replaceable",
+      "writer": "project-b",
+      "readers": ["project-a"],
+      "indexed_by": "project-b",
+      "rebuildable": "Say how, concretely, or say that it is not. A store is only a cache if something records where each item came from AND that record is committed. Keep the heavy originals ignored and commit the shortened text form, so an index can be rebuilt without re-fetching."
+    },
+    "<dropbox-name>": {
+      "path": "project-b/inbox",
+      "kind": "dropbox",
+      "writers": ["project-a", "project-c"],
+      "indexed_by": "project-b",
+      "_note": "Contributors prefix filenames with their session name so two simultaneous drops cannot collide."
+    },
+    "<docs-name>": {
+      "path": "project-b/docs-shared",
+      "kind": "git",
+      "writer": "project-b",
+      "_note": "Small, durable, reviewable text. Backed by a bare repository: writers push, readers fetch, no two sessions share a working tree."
+    },
+    "<results-name>": {
+      "path": "project-b/runs",
+      "kind": "blob",
+      "class": "own -- produced here, so there is no other copy",
+      "writer": "project-b",
+      "_note": "Output that can only be recreated by re-running the work. It needs backup, not an expiry policy. Check that it has an ignore rule in its containing repository: large generated directories are routinely untracked AND un-ignored, the state in which one `git add -A` stages all of them."
+    }
+  },
+
+  "_paper_classes": "Where a project holds both fetched and self-produced artefacts, keep the classes apart. Fetched: the binary is replaceable, so ignore it and commit only the shortened text form. Self-produced: there is no other copy, so track the sources and treat the slab as a source of truth. Never let one slab hold both under one policy.",
+  "own_papers": {
+    "project-b/outputs": "Sources tracked in their own repository. Verify that claim rather than assuming it -- and ask the repository that OWNS the path, because git does not descend into a nested repository and will report a nested path as untracked."
+  },
+
+  "_grants": "Read/write edges between a session and something it does not own. Record the config key or file that evidences each one; mark anything inferred, and do not turn a stale reference into a grant.",
+  "grants": {
+    "project-a": {
+      "project-c": "r",
+      "<dropbox-name>": "rw",
+      "_evidence": "which config file and line declares this"
+    }
+  },
+
+  "_stale": {
+    "_what": "Named in config files, absent on disk. Kept so nobody re-adds them.",
+    "project-gone": "named by project-a/some.config:12"
+  }
+}

@@ -1,0 +1,102 @@
+"""The codex transcript listing reads each file's header once, and a goal is read from
+the end of its transcript.
+
+codex_files was asked on almost every request and re-opened the 40 newest transcripts
+each time, parsing headers of hundreds of KB: the server sat at 161% CPU and the
+dashboard took 19s. And the goal was read through a parse of the whole transcript --
+a gigabyte for alpha -- so after a restart the goal button got stale answers.
+Run: python3 tests/codexscan_unit.py
+"""
+import builtins
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+tmp = Path(tempfile.mkdtemp())
+os.environ["HOME"] = str(tmp)
+spec = importlib.util.spec_from_file_location("roost", REPO / "src" / "server.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+ok = True
+
+
+def check(label, got, want):
+    global ok
+    good = got == want
+    ok = ok and good
+    print("  %-5s %s%s" % ("ok" if good else "FAIL", label, "" if good else "  -- got %r want %r" % (got, want)))
+
+
+day = m.CODEX_DIR / "2026" / "10" / "13"
+day.mkdir(parents=True)
+big = "x" * 200000                       # codex's instructions ride in the header
+for i in range(5):
+    (day / ("rollout-2026-10-13T00-00-0%d-%04d.jsonl" % (i, i))).write_text(
+        json.dumps({"type": "session_meta", "payload": {"cwd": "/w/%d" % i, "instructions": big}}) + "\n")
+
+opened = []
+real_open = builtins.open
+def counting_open(f, *a, **k):
+    if str(f).endswith(".jsonl"):
+        opened.append(str(f))
+    return real_open(f, *a, **k)
+builtins.open = counting_open
+first = m.codex_files(40)
+n1 = len(opened)
+for _ in range(20):
+    m.codex_files(40)
+builtins.open = real_open
+check("the first listing reads each header once (%d files)" % len(first), n1, 5)
+check("twenty more open nothing", len(opened), n1)
+check("and the folders are right", sorted(x["cwd"] for x in first), ["/w/%d" % i for i in range(5)])
+# Fresh at once: a transcript just written is in the very next listing,
+# with its mtime -- a listing shared for even two seconds hid one, and a
+# codex waiting on approval read as idle.
+(day / "rollout-2026-10-13T00-00-09-0009.jsonl").write_text(
+    json.dumps({"type": "session_meta", "payload": {"cwd": "/w/new"}}) + "\n")
+opened.clear()
+builtins.open = counting_open
+again = m.codex_files(40)
+builtins.open = real_open
+check("a file written just now is in the next listing", "/w/new" in [x["cwd"] for x in again], True)
+check("and only it is read", len(opened), 1)
+f0 = day / "rollout-2026-10-13T00-00-00-0000.jsonl"
+os.utime(f0, (time.time() - 600, time.time() - 600))
+check("its mtime is the file's now, not a remembered one",
+      round(next(x["mt"] for x in m.codex_files(40) if x["cwd"] == "/w/0")), round(time.time() - 600))
+
+# The goal, from the end: the last event wins, found across the 4MB chunks.
+g = day / "rollout-2026-10-13T01-00-00-goal.jsonl"
+ev = lambda st, obj: json.dumps({"type": "event_msg", "payload": {"type": "thread_goal_updated",
+                                 "goal": {"objective": obj, "status": st}}}) + "\n"
+pad = json.dumps({"type": "response_item", "payload": {"type": "message", "text": "y" * 1000}}) + "\n"
+with open(g, "w") as fh:
+    fh.write(ev("active", "FIRST.md"))
+    for _ in range(9000):                 # ~9MB: the newest event sits chunks back from the end
+        fh.write(pad)
+    fh.write(ev("paused", "SECOND.md"))
+    for _ in range(4500):
+        fh.write(pad)
+check("the newest goal, read from the end", m.goal_of_file(g), {"objective": "SECOND.md", "status": "paused"})
+# A goal event straddling a chunk boundary is still read whole.
+size = g.stat().st_size
+with open(g, "w") as fh:
+    fh.write(ev("active", "OLD.md"))
+    line = ev("complete", "STRADDLE.md")
+    target = (4 << 20) + len(line) // 2   # the line crosses the first chunk boundary from the end
+    filler = max(0, size)                 # unused; keeps the shape obvious
+    body = pad * 6000
+    fh.write(body)
+    fh.write(line)
+    tail = (4 << 20) - len(line) // 2
+    fh.write(("z" * (tail - 1)) + "\n")
+check("a goal line across a chunk boundary is read whole", m.goal_of_file(g), {"objective": "STRADDLE.md", "status": "complete"})
+shutil.rmtree(tmp)
+print("\n%s" % ("all checks passed" if ok else "FAILED"))
+sys.exit(0 if ok else 1)

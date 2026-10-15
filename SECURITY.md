@@ -116,6 +116,17 @@ headers themselves; page script cannot.
   `Host` must be loopback, a `*.ts.net` name, or one listed under `"hosts"`
   in `config.json`; anything else is refused before the identity check.
 
+### Where uploads are written
+
+A file attached in the web view is written into the session's own folder,
+in `.roost-pasted/` (mode `0700`, files `0600`, a `.gitignore` of `*` so git
+ignores the folder itself) -- so an agent that may not read outside its
+folder can read it. Only when that folder lies under `$HOME`; never through
+a `.roost-pasted` that is a symlink (a repository could carry one); created
+exclusively, never following a link; otherwise `~/.roost/pasted`. Names are
+the server's own. `/api/say` sends an attachment path only if the file sits
+in one of those two folders.
+
 ### 4. What the file viewer will serve
 
 One function decides (`_under_root`), and every route goes through it:
@@ -164,6 +175,12 @@ keep a credential somewhere unusual under `$HOME`, add it to `_DENY_*` in
   fetch and loads nothing from elsewhere. It can still navigate itself, so a
   hostile file can tell a server that it was opened and what it contains —
   but it cannot read anything else.
+- Every other raw file is `nosniff` and sandboxed, except a PDF, which is
+  `nosniff`, `application/pdf` and `frame-ancestors 'self'` without the
+  sandbox: desktop Chrome refuses to open its PDF viewer in a sandboxed
+  document ("blocked by Chrome"), so every PDF was unreadable. The viewer
+  renders the file in its own process, not as a page of this origin, so the
+  sandbox guarded nothing there.
 - Terminal output reaching the dashboard (card snippets) is set with
   `textContent`, and every value embedded in a page script is JSON with `<`,
   `>`, `&`, U+2028 and U+2029 escaped (`<!--<script>` alone would otherwise
@@ -242,7 +259,7 @@ The live `config.json` is **not tracked by this repository** — the dashboard
 writes to it, and it holds one machine's folder list and one person's tailnet
 login. `config.example.json` is what ships.
 
-It can be kept in a repository of its own (`roost-config/` beside the code,
+It can be kept in a repository of its own (`roost-config/` at the repo's top,
 or `ROOST_CONFIG_DIR`), which is how it gets versioned and backed up without
 this repository ever carrying it. **That repository must be private**: the
 folder list, the tailnet login and the clone URLs together describe somebody's

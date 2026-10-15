@@ -1,0 +1,171 @@
+// An open web view must show a reply written after it loaded. tests/hist_live.sh
+// sets up the server and the two transcripts this appends to.
+const { chromium } = require(process.env.PW_PATH);
+const fs = require("fs");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+
+(async () => {
+  const b = await chromium.launch();
+  let ok = true;
+  for (const kind of ["claude", "codex"]) {
+    const p = await b.newPage({ viewport: { width: 1200, height: 800 } });
+    await p.goto(process.env.BASE + "/t?name=" + (kind === "claude" ? "cc2" : "cx"));
+    await sleep(3000);
+    const shown = () => p.evaluate(() => document.getElementById("hist").innerText);
+    const first = (await shown()).includes("first answer");
+    const f = kind === "claude" ? process.env.CLAUDE_T : process.env.CODEX_T;
+    const cwd = process.env.CCWD;
+    // The tail the way it really grows: a call, its output, then the reply.
+    if (kind === "claude") {
+      add(f, [{ type: "assistant", timestamp: "2026-10-09T10:01:00Z", cwd, uuid: "a2",
+                message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "true" } }] } },
+              { type: "user", timestamp: "2026-10-09T10:01:01Z", cwd, uuid: "u2",
+                message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "done" }] } },
+              { type: "attachment", timestamp: "2026-10-09T10:01:01Z", cwd, attachment: { type: "total_tokens_reminder" } }]);
+    } else {
+      add(f, [{ type: "response_item", timestamp: "2026-10-09T10:01:00Z", payload: { type: "function_call", name: "exec", arguments: "{}", call_id: "c1" } },
+              { type: "response_item", timestamp: "2026-10-09T10:01:01Z", payload: { type: "function_call_output", call_id: "c1", output: "done" } }]);
+    }
+    await sleep(4000);
+    // Text selected to comment on stays selected while a reply arrives:
+    // the view waits to redraw until it is let go.
+    await p.evaluate(() => {
+      const d = [...document.querySelectorAll("#hist details.e")].find((e) => e.innerText.includes("first answer"));
+      const r = document.createRange(); r.selectNodeContents(d.querySelector(".md") || d);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+    });
+    // Written three minutes ago, so the hover below has a known answer.
+    const at = new Date(Date.now() - 3 * 60000 - 20000).toISOString();
+    if (kind === "claude") {
+      add(f, [{ type: "assistant", timestamp: at, cwd, uuid: "a3",
+                message: { role: "assistant", content: [{ type: "text", text: "THE LAST REPLY" }] } },
+              { type: "system", timestamp: at, cwd, subtype: "turn_duration" },
+              { type: "system", timestamp: at, cwd, subtype: "stop_hook_summary" }]);
+    } else {
+      add(f, [{ type: "response_item", timestamp: at, payload: { type: "message", role: "assistant",
+                content: [{ type: "output_text", text: "THE LAST REPLY" }] } },
+              { type: "event_msg", timestamp: at, payload: { type: "task_complete" } }]);
+    }
+    await sleep(7000);
+    const keptSelection = await p.evaluate(() => getSelection().toString().includes("first answer"));
+    await p.evaluate(() => getSelection().removeAllRanges());
+    let seen = false;
+    for (let i = 0; i < 30 && !seen; i++) { await sleep(500); seen = (await shown()).includes("THE LAST REPLY"); }
+    // Hovering an entry says when it was written and how long ago: the reply
+    // three minutes back, and the first message, days back.
+    const hover = async (text) => {
+      const box = await p.evaluate((text) => {
+        const d = [...document.querySelectorAll("#hist details.e")].find((e) => e.innerText.includes(text));
+        if (!d) return null;
+        d.scrollIntoView({ block: "center" });
+        const r = d.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 12) };
+      }, text);
+      if (!box) return "(no entry)";
+      await p.mouse.move(box.x, box.y);
+      await sleep(200);
+      return p.evaluate((text) => {
+        const d = [...document.querySelectorAll("#hist details.e")].find((e) => e.innerText.includes(text));
+        return d.title || "";
+      }, text);
+    };
+    const lastTitle = seen ? await hover("THE LAST REPLY") : "";
+    const firstTitle = await hover("first answer");
+    const stamped = /\(3 minutes ago\)$/.test(lastTitle) && /\(\d+ days? ago\)$/.test(firstTitle);
+    // codex: a /goal leaves only an event in the transcript. The page shows
+    // it -- in the bar above the box, and as a marker in the conversation.
+    let goal = { bar: "n/a", mark: true };
+    if (kind === "codex") {
+      add(f, [{ type: "event_msg", timestamp: new Date().toISOString(),
+                payload: { type: "thread_goal_updated", goal: { objective: "SHIP-THE-PLANNER.md", status: "active" } } }]);
+      for (let i = 0; i < 50; i++) {
+        await sleep(500);
+        goal = await p.evaluate(() => ({
+          bar: document.getElementById("goalbar").classList.contains("gone") ? "" : document.getElementById("goalobj").textContent,
+          mark: [...document.querySelectorAll("#hist .e.mark.goal")].some((e) => e.textContent.includes("SHIP-THE-PLANNER.md")) }));
+        if (goal.bar === "SHIP-THE-PLANNER.md" && goal.mark) break;
+        if (i === 10) await p.evaluate(() => refreshGoal());   // the bar polls every 20s
+      }
+      // One line: what it is doing at the left, the goal at the right --
+      // on a desktop and at a phone's width.
+      const row = () => p.evaluate(() => {
+        const r = (id) => document.getElementById(id).getBoundingClientRect();
+        const s = r("askstate"), g = r("goalbar"), w = r("statusrow");
+        return { state: document.getElementById("askstate").textContent,
+                 oneLine: Math.abs((s.top + s.bottom) / 2 - (g.top + g.bottom) / 2) < 6 && s.height < 30 && g.height < 34,
+                 left: Math.abs(s.left - w.left) <= 2, right: Math.abs(g.right - w.right) <= 2, apart: s.right <= g.left };
+      });
+      goal.row = await row();
+      await p.setViewportSize({ width: 411, height: 800 });
+      await sleep(400);
+      goal.rowPhone = await row();
+      await p.setViewportSize({ width: 1200, height: 800 });
+      // The state is a button: active, a tap sends /goal pause; paused, it
+      // sends /goal resume. The sends are caught here -- say_e2e.py covers
+      // what the server types for a message from the page.
+      const sent = [];
+      await p.route("**/api/say?**", async (route) => {
+        sent.push(JSON.parse(route.request().postData() || "{}").text);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "sent" }) });
+      });
+      goal.activeBtn = await p.evaluate(() => document.getElementById("goalst").textContent);
+      await p.click("#goalst");
+      await sleep(400);
+      goal.pauseSent = sent.slice();
+      // From the tap until codex records it, the button says so.
+      goal.pausing = await p.evaluate(() => {
+        const b = document.getElementById("goalst");
+        return b.textContent + (b.classList.contains("busy") ? " [busy]" : "") + (b.disabled ? " [disabled]" : "");
+      });
+      // Paused, with an objective long enough to be cut: the status still
+      // shows, whole, ahead of it -- it was the part the ellipsis took.
+      add(f, [{ type: "event_msg", timestamp: new Date().toISOString(),
+                payload: { type: "thread_goal_updated", goal: {
+                  objective: "NEXT-GOAL-ADAPTIVE-AUTONOMY-WITH-A-NAME-LONG-ENOUGH-TO-BE-CUT-v1.md", status: "paused" } } }]);
+      await sleep(1500);
+      await p.evaluate(() => refreshGoal());
+      await sleep(600);
+      const paused = () => p.evaluate(() => {
+        const st = document.getElementById("goalst"), ob = document.getElementById("goalobj");
+        const s = st.getBoundingClientRect(), o = ob.getBoundingClientRect(), w = document.getElementById("statusrow").getBoundingClientRect();
+        return { text: st.textContent, shown: !st.classList.contains("gone") && s.width > 0,
+                 whole: st.scrollWidth <= st.clientWidth + 1, before: s.right <= o.left + 1, inside: s.left >= w.left && s.right <= w.right };
+      });
+      goal.paused = await paused();
+      await p.setViewportSize({ width: 411, height: 800 });
+      await sleep(400);
+      goal.pausedPhone = await paused();
+      await p.click("#goalst");
+      await sleep(400);
+      goal.resumeSent = sent.slice(goal.pauseSent.length);
+      goal.resuming = await p.evaluate(() => document.getElementById("goalst").textContent);
+      // Codex never records this one: after 30s the button shows the state
+      // again and says the command has not been taken.
+      await sleep(32000);
+      const gave = () => p.evaluate(() => ({
+        btn: document.getElementById("goalst").textContent,
+        note: document.getElementById("goalmsg").classList.contains("gone") ? "" : document.getElementById("goalmsg").textContent,
+        banner: document.getElementById("saymsg").textContent }));
+      goal.gaveUp = await gave();
+      await sleep(8500);
+      goal.cleared = await gave();
+      await p.setViewportSize({ width: 1200, height: 800 });
+      await p.unroute("**/api/say?**");
+    }
+    console.log(JSON.stringify({ kind, firstShown: first, keptSelection, lastReplyShownWithoutReload: seen, lastTitle, firstTitle, goal }));
+    ok = ok && first && keptSelection && seen && stamped
+         && (kind !== "codex" || (goal.bar === "SHIP-THE-PLANNER.md" && goal.mark
+             && [goal.row, goal.rowPhone].every((r) => r && r.state && r.oneLine && r.left && r.right && r.apart)
+             && [goal.paused, goal.pausedPhone].every((s) => s && s.text === "paused ▶" && s.shown && s.whole && s.before && s.inside)
+             && goal.activeBtn === "active ⏸"
+             && JSON.stringify(goal.pauseSent) === '["/goal pause"]'
+             && JSON.stringify(goal.resumeSent) === '["/goal resume"]'
+             && goal.pausing === "pausing… [busy] [disabled]" && goal.resuming === "resuming…"
+             && goal.gaveUp.btn === "paused ▶" && /not taken yet/.test(goal.gaveUp.note) && goal.gaveUp.banner === ""
+             && goal.cleared.note === ""));
+    await p.close();
+  }
+  await b.close();
+  process.exit(ok ? 0 : 1);
+})();
