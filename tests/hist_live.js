@@ -166,6 +166,64 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
              && goal.cleared.note === ""));
     await p.close();
   }
+  // codex asking the person (request_user_input_async): shown in the web
+  // view with its options; a tap on one under each question puts both in
+  // the box, to send as one message. It was a hidden tool call.
+  {
+    const p = await b.newPage({ viewport: { width: 1200, height: 800 } });
+    await p.goto(process.env.BASE + "/t?name=cx");
+    await sleep(2500);
+    add(process.env.CODEX_T, [{ type: "response_item", timestamp: new Date().toISOString(), payload: {
+      type: "function_call", name: "request_user_input_async", call_id: "q1",
+      arguments: JSON.stringify({ questions: [
+        { title: "Which use case first?", options: ["Imagery alert", "Vehicle response"] },
+        { title: "Measured inputs?", options: ["Assume for now", "Measured available"] }] }) } }]);
+    let asked = null;
+    for (let i = 0; i < 30 && !asked; i++) {
+      await sleep(500);
+      asked = await p.evaluate(() => {
+        const e = document.querySelector("#hist .e.ask");
+        return e ? { qs: e.querySelectorAll(".q").length, opts: e.querySelectorAll(".qopt").length } : null;
+      });
+    }
+    if (asked) {
+      await p.click('#hist .qopt[data-opt="Vehicle response"]');
+      await p.click('#hist .qopt[data-opt="Assume for now"]');
+      await sleep(200);
+    }
+    const box = await p.evaluate(() => document.getElementById("saytext").value);
+    const q = { asked, box };
+    console.log(JSON.stringify({ questions: q }));
+    ok = ok && asked && asked.qs === 2 && asked.opts === 4
+         && box === "Which use case first?\n→ Vehicle response\n\nMeasured inputs?\n→ Assume for now";
+    await p.close();
+  }
+  // A page opened before its session has a transcript -- a codex makes its
+  // file on the first message -- picks it up when it appears, without a
+  // reload. It said "no transcript" for good, and messages sent from it
+  // stayed "queued".
+  {
+    const p = await b.newPage({ viewport: { width: 1200, height: 800 } });
+    await p.goto(process.env.BASE + "/t?name=cy");
+    await sleep(2500);
+    const before = await p.evaluate(() => document.getElementById("hist").innerText);
+    add(process.env.LATE_T, [
+      { type: "session_meta", timestamp: new Date().toISOString(), payload: { cwd: process.env.YCWD } },
+      { type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "user",
+        content: [{ type: "input_text", text: "the first message" }] } },
+      { type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "assistant",
+        content: [{ type: "output_text", text: "A LATE ANSWER" }] } }]);
+    let shown = false;
+    for (let i = 0; i < 40 && !shown; i++) {
+      await sleep(500);
+      shown = await p.evaluate(() => document.getElementById("hist").innerText.includes("A LATE ANSWER"));
+    }
+    const header = await p.evaluate(() => document.body.innerText.includes("no transcript found"));
+    const late = { before: before.includes("no transcript"), shown, headerCleared: !header };
+    console.log(JSON.stringify({ late }));
+    ok = ok && late.before && late.shown && late.headerCleared;
+    await p.close();
+  }
   await b.close();
   process.exit(ok ? 0 : 1);
 })();

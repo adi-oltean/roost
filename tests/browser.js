@@ -734,6 +734,40 @@ const check = (label, got, want) => {
   check("the first record settles the first of two", JSON.stringify(gos.one), "[false,true]");
   check("and not the second, however often it is looked at", gos.again);
   check("the second goes on its own record", !gos.two && gos.dom === 0);
+  // The same message sent twice, the first lost and the second taken at
+  // once: the record is the second's, and the first says not received --
+  // and still does after the second has gone. Oldest-first gave the record
+  // to the lost one and left the one that arrived "queued" for good.
+  const resent = await sess.evaluate(() => {
+    const now = Date.now() / 1000;
+    sayPending = []; spentTurns.clear();
+    const s1 = pendingOf({ text: "the long request", t: now - 1000, images: [] });
+    const s2 = pendingOf({ text: "the long request", t: now - 20, images: [] });
+    sayPending.push(s1, s2);
+    userTurns = [{ t: now - 19, text: "the long request" }];
+    showPending();
+    const first = { s1lost: sayPending.includes(s1) && s1.el.classList.contains("lost"), s2gone: !sayPending.includes(s2) };
+    showPending();
+    const again = sayPending.includes(s1) && s1.el.classList.contains("lost");
+    // Two of the same queued behind a busy agent, recorded long after both
+    // were sent: the record is the first's, and the second is still queued.
+    sayPending = []; spentTurns.clear();
+    // Times well clear of the earlier checks': a bubble dismissed there is
+    // remembered by its second, and one landing on it here would vanish.
+    const g1 = pendingOf({ text: "go on", t: now - 7200, images: [] });
+    const g2 = pendingOf({ text: "go on", t: now - 7190, images: [] });
+    sayPending.push(g1, g2);
+    userTurns = [{ t: now - 7100, text: "go on" }];
+    showPending();
+    const busy = { g1gone: !sayPending.includes(g1), g2queued: sayPending.includes(g2) && !g2.el.classList.contains("lost") };
+    sayPending = []; userTurns = []; spentTurns.clear(); showPending();
+    return { first, again, busy };
+  });
+  check("sent twice, the first lost: the second settles and the first says not received",
+        resent.first.s2gone && resent.first.s1lost);
+  check("and keeps saying so on the next look", resent.again);
+  check("two queued behind a busy agent: the first record settles the first, the second waits ("
+        + JSON.stringify(resent.busy) + ")", resent.busy.g1gone && resent.busy.g2queued);
   await sess.evaluate(() => { sayPending = []; userTurns = []; spentTurns.clear(); showPending(); });
   // Shown before the server answers, which for codex waits out the pause
   // before the Enter: held here for two seconds, the bubble must be up at once.

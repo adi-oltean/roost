@@ -36,5 +36,26 @@ m.claude_sid_by_tmux = lambda: {"demo": "claude:bbbb"}
 check("found under the group's name (-t)", m.transcript_for("demo2", VIEWER), "codex?file=claude:bbbb")
 m.claude_sid_by_tmux = lambda: {"other": "claude:cccc"}
 check("another session's is not taken", m.transcript_for("demo2", VIEWER), "")
+
+# A Claude card never shows a codex conversation: a Claude fork of a codex
+# session, before its first message, showed the codex one as its own.
+m.claude_sid_by_tmux = lambda: {}
+m.codex_files = lambda limit=40: [{"file": "rollout-x-codex.jsonl", "cwd": "/w/sim"}]
+FORK = "export ROOST_NAME=simcc2; cd /w/sim && claude --continue --autocompact 1m || claude --model opus --autocompact 1m"
+check("a Claude fork of a codex session shows no codex conversation", m.transcript_for("simcc2", FORK), "")
+check("the codex session itself still finds its own by folder",
+      m.transcript_for("sim", "export ROOST_NAME=sim; cd /w/sim && codex"), "codex?file=rollout-x-codex.jsonl")
+
+# A card on a conversation of its own: exactly that one, or nothing yet --
+# not another card's in the same folder.
+SID = "0f0e0d0c-1111-2222-3333-444455556666"
+PINNED = "export ROOST_NAME=simcc2; cd /w/sim && " + m.claude_launch(SID)
+check("a new card's launch resumes its own id, or starts under it",
+      "--resume %s" % SID in PINNED and "--session-id %s" % SID in PINNED and "--continue" not in PINNED, True)
+m.claude_files = lambda limit=40: [{"file": "claude:other-card", "cwd": "/w/sim"}]
+m.claude_path = lambda sid: None
+check("before its first message: nothing, not the other card's", m.transcript_for("simcc2", PINNED), "")
+m.claude_path = lambda sid: "/x/%s.jsonl" % sid if sid == SID else None
+check("then exactly its own", m.transcript_for("simcc2", PINNED), "codex?file=claude:" + SID)
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

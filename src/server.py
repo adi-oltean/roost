@@ -265,6 +265,16 @@ FALLBACK_MODEL = CFG.get("fallback_model", "opus")
 LAUNCH = (f"claude --continue {AUTOCOMPACT} || "
           f"claude --model {FALLBACK_MODEL} {AUTOCOMPACT}")
 
+
+def claude_launch(sid):
+    """A new Claude card's launch, on a conversation of its own: resumed by
+    id once it exists, started under that id the first time. --continue
+    takes whichever conversation in the folder is newest -- a fork in the
+    folder of a running session resumed that session's conversation (betacc2
+    came up inside another card's), and two cards were one conversation."""
+    return (f"claude --resume {sid} {AUTOCOMPACT} || "
+            f"claude --session-id {sid} --model {FALLBACK_MODEL} {AUTOCOMPACT}")
+
 # name -> {"t": press time, "hash": pane snapshot at press}. If the pane's
 # transcript region hasn't changed since a press, the session isn't replying;
 # the page shows "no reply since HH:MM". In-memory only — best effort.
@@ -1490,8 +1500,11 @@ def add_session(path, name="", agent="claude"):
         write_private(CONFIG, json.dumps(cfg, indent=2) + "\n")
         FOLDERS.clear()
         FOLDERS.update(_folders(folders))
-    # Its dtach definition now, so its first Start is under dtach, not tmux.
-    ensure_claude_dtach(name)
+    # Its dtach definition now, so its first Start is under dtach, not tmux --
+    # and on a conversation id of its own (claude_launch).
+    if not _session_cmd(name):
+        import uuid
+        write_private(dtach_cmd_path(name), claude_dtach_cmd(name, claude_launch(str(uuid.uuid4()))))
     return name, ""
 
 
@@ -5264,6 +5277,8 @@ def _codex_kind(role, body):
         return "think"
     if role in ("compacted", "goal"):
         return "mark"                    # where the thread was cut, not content
+    if role == "question":
+        return "say"                     # codex asking the person: conversation
     return "out" if role == "output" else "tool"
 
 def _codex_essential(kinds, rows, i):
@@ -5929,6 +5944,28 @@ def goal_of_file(path):
     return None
 
 
+# codex asking the person something -- request_user_input(_async): titled
+# questions with options. A tool call, so the web view hid it, and the
+# questions were only answerable in the terminal ("2 questions · shift+← to
+# answer") on a session driven from the web tab.
+def _questions_of(pl):
+    if pl.get("type") != "function_call" or not str(pl.get("name") or "").startswith("request_user_input"):
+        return None
+    try:
+        a = json.loads(pl.get("arguments") or "{}")
+    except ValueError:
+        return None
+    qs = []
+    for q in (a.get("questions") or [])[:8] if isinstance(a, dict) else []:
+        if not isinstance(q, dict):
+            continue
+        title = str(q.get("title") or q.get("question") or "")[:1000]
+        opts = [str(o)[:300] for o in (q.get("options") or [])[:8] if isinstance(o, (str, int, float))]
+        if title:
+            qs.append({"title": title, "options": opts})
+    return qs or None
+
+
 def _goal_text(g):
     st = g.get("status") or ""
     return "goal: " + g["objective"] + ("" if st in ("", "active") else " · " + st)
@@ -6028,6 +6065,8 @@ def _rollout_conv_locked(path, key):
                         if role == "developer":
                             continue
                         rows.append((role, _text_of(pl.get("content"))))
+                    elif _questions_of(pl):
+                        rows.append(("question", json.dumps(_questions_of(pl))))
                     elif t in ("custom_tool_call", "function_call",
                                "custom_tool_call_output", "function_call_output"):
                         hidden += 1
@@ -6069,6 +6108,28 @@ def _codex_render(rows, kinds, ess, keep, items, skip, frm, md, base, ts=()):
             parts.append('<div class="e mark%s" data-k="mark" data-ess="1">'
                          '<span>%s</span></div>' % (" goal" if role == "goal" else "",
                                                     _html.escape(body or "")))
+            continue
+        if role == "question":
+            # Each question with its options as buttons: a tap puts the
+            # question and the choice in the message box (the page's
+            # .qopt handler), to send as an ordinary message.
+            try:
+                qs = json.loads(body or "[]")
+            except ValueError:
+                qs = []
+            inner = "".join(
+                '<div class="q"><p>%s</p>%s</div>' % (
+                    _html.escape(q.get("title", "")),
+                    "".join('<button type="button" class="qopt" data-q="%s" data-opt="%s">%s</button>'
+                            % (_html.escape(q.get("title", ""), quote=True), _html.escape(o, quote=True),
+                               _html.escape(o)) for o in q.get("options") or []))
+                for q in qs)
+            stamp = ts[i] if i < len(ts) else ""
+            parts.append('<details class="e asst ask" data-k="say" data-ess="1"%s open>'
+                         '<summary><span class="who">codex asks</span><span class="head">%s</span>'
+                         '<span class="size"></span></summary><div class="md qs">%s</div></details>'
+                         % (' data-ts="%s"' % _html.escape(stamp) if stamp else "",
+                            _html.escape((qs[0].get("title", "") if qs else "")[:80]), inner))
             continue
         cls = ("user" if role == "user" else
                "asst" if role == "assistant" else
@@ -6164,6 +6225,8 @@ def codex_html(path, items, skip=0, frm=None, md=True, base="", conv=False):
                     if role == "developer":
                         continue
                     rows.append((role, _text_of(pl.get("content"))))
+                elif _questions_of(pl):
+                    rows.append(("question", json.dumps(_questions_of(pl))))
                 elif t == "custom_tool_call":
                     rows.append(("tool " + (pl.get("name") or ""), pl.get("input") or ""))
                 elif t == "function_call":
@@ -9063,6 +9126,16 @@ __INTER__
   #goalst.st-complete, #goalst.st-completed { color: var(--c-accent); border-color: var(--c-accent); }
   #goalset { flex: none; padding: .15rem .6rem; font-size: .75rem; }
   #hist .e.mark.goal span { color: var(--c-accent); }
+  /* codex asking: each question, its options as buttons. */
+  #hist .e.ask .who { color: var(--c-clay); }
+  #hist .qs .q { margin: .2rem 0 .8rem; }
+  #hist .qs .q p { margin: 0 0 .4rem; font-weight: 600; }
+  #hist .qopt { display: block; width: 100%; text-align: left; margin: .25rem 0;
+                padding: .45rem .7rem; border-radius: 8px; font-size: .88rem;
+                font-weight: 500; background: var(--c-raised); color: var(--c-text);
+                border: 1px solid var(--c-line-strong); cursor: pointer; }
+  #hist .qopt:hover { border-color: var(--c-accent); }
+  #hist .qopt.picked { border-color: var(--c-accent); color: var(--c-accent); }
   #askbar { margin-bottom: .4rem; font-size: .8rem; }
   #askstate { color: var(--c-muted); }
   #askbar.waiting #askstate { color: var(--c-clay); font-weight: 600; font-size: .9rem; }
@@ -9540,7 +9613,9 @@ __INTER__
 <script>
 // The transcript comes from codex's rollout file, so it is the real
 // conversation rather than terminal scrollback — which dtach does not keep.
-const FILE = __FILE__;
+// let: a page opened before its session has a transcript -- a codex makes
+// its file on the first message -- finds it later (findTranscript).
+let FILE = __FILE__;
 const KIND = __KIND__;              // "codex" for a codex terminal, else ""
 const hist = document.getElementById("hist");
 const sayForm = document.getElementById("say");
@@ -9572,17 +9647,35 @@ const saySquash = (s) => (s || "").replace(/\\s+/g, "").toLowerCase();
 // picture's path in front, so its text is compared as the ending.
 // A recorded message that settled one stays spent: the second "go" must not
 // be cleared by the first one's record.
-const spentTurns = new Set();
+// turn -> the time of the send it settled: kept, so a message passed over by
+// a later one of its own stays "not received" after that one has gone.
+const spentTurns = new Map();
 const turnId = (u) => u.t + "|" + u.text;
+// A record within seconds of a send is that send's, taken at once; only the
+// rest pair oldest first (two "go"s queued behind a busy agent are recorded
+// long after both were sent). Oldest-first alone gave a message sent twice --
+// the first lost, the second taken at once -- the record to the lost one,
+// and the one that arrived stayed "queued" for good.
 function sayFates() {
   const fate = new Map();
-  for (const p of [...sayPending].sort((a, b) => a.t - b.t)) {
-    if (p.sending) continue;
+  const ps = [...sayPending].sort((a, b) => a.t - b.t).filter((p) => !p.sending);
+  const fits = (p, u) => {
     const key = saySquash(p.text);
-    const u = userTurns.find((u) => !spentTurns.has(turnId(u)) && u.t >= p.t - 30 && (
-      !key || (p.images.length ? saySquash(u.text).endsWith(key) : saySquash(u.text) === key)));
-    if (u) { spentTurns.add(turnId(u)); fate.set(p, "recorded"); continue; }
-    fate.set(p, userTurns.some((u) => !spentTurns.has(turnId(u)) && u.t > p.t + 5) ? "lost" : "queued");
+    return !key || (p.images.length ? saySquash(u.text).endsWith(key) : saySquash(u.text) === key);
+  };
+  const take = (p, pick) => {
+    const u = userTurns.find((u) => !spentTurns.has(turnId(u)) && pick(u) && fits(p, u));
+    if (u) { spentTurns.set(turnId(u), p.t); fate.set(p, "recorded"); }
+  };
+  for (const p of ps) take(p, (u) => Math.abs(u.t - p.t) <= 10);
+  for (const p of ps) if (!fate.has(p)) take(p, (u) => u.t >= p.t - 30);
+  for (const p of ps) {
+    if (fate.has(p)) continue;
+    // Lost: something later got in and this did not -- a record nobody has
+    // claimed, or one that settled a message sent after this one.
+    const later = userTurns.some((u) => u.t > p.t + 5 && (!spentTurns.has(turnId(u))
+                                                       || spentTurns.get(turnId(u)) > p.t + 5));
+    fate.set(p, later ? "lost" : "queued");
   }
   return fate;
 }
@@ -9648,12 +9741,32 @@ let more = 0, loadingOlder = false;
 
 let lastTotal = -1;
 
+async function findTranscript() {
+  try {
+    const j = await (await fetch("api/transcript?name=" + encodeURIComponent(NAME),
+                                 { cache: "no-store" })).json();
+    if (j.file) {
+      FILE = j.file;
+      document.querySelectorAll("span.r").forEach((e) => {
+        if (e.textContent === "no transcript found") e.remove();
+      });
+      hist.innerHTML = "";
+      lastTotal = -1;
+      first = null;
+    }
+  } catch (e) {}
+}
+
 async function tick(force) {
   // Not while something in it is selected: rebuilding it drops the
   // selection, and with an agent at work it changes every few seconds --
   // text picked to comment on vanished under the finger. The next tick,
   // once the selection is gone, catches up.
   if (typeof cmtSelected === "function" && cmtSelected()) return;
+  // No transcript yet: ask again on every tick. Settled once, at load, a
+  // page opened on a new session said "no transcript" for good while the
+  // agent worked, and every message sent from it stayed "queued".
+  if (!FILE) await findTranscript();
   if (!FILE) {
     if (hist.querySelector(":scope > em.notx")) { showPending(); return; }
     hist.innerHTML = '<em class="notx">no transcript for this session</em>';
@@ -10832,6 +10945,21 @@ document.getElementById("goalset").onclick = () => {
 };
 refreshGoal();
 setInterval(refreshGoal, 20000);
+
+// codex's questions, answered from here: a tapped option goes into the box
+// with its question -- added under anything already there, so several
+// questions answer in one message -- and is sent as an ordinary message.
+hist.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest(".qopt");
+  if (!b) return;
+  e.preventDefault();
+  const line = b.dataset.q + "\\n\\u2192 " + b.dataset.opt;
+  const had = sayVal().trim();
+  sayText.value = had ? had + "\\n\\n" + line : line;
+  b.classList.add("picked");
+  sayGrow(); sayReady(); saveDraft();
+  sayText.focus();
+});
 
 // Notes on the conversation. Select some of it and say what you want done
 // with it -- ask about it, have it explained, expanded or fixed, or mark it
@@ -12248,6 +12376,13 @@ def transcript_for(n, cmd):
     """The "codex?file=..." history link for the session page named n, whose
     dtach definition is cmd, or "": by evidence first, then by what the
     definition names, then by folder."""
+    # A Claude card on a conversation of its own (claude_launch): that
+    # conversation, or nothing until its first message -- never another
+    # card's in the same folder, and never a codex one.
+    is_claude = bool(_re.search(r"(^|&&|;|\|\|)\s*claude\b", cmd))
+    pin = _re.search(r"--(?:resume|session-id)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", cmd)
+    if is_claude and pin:
+        return ("codex?file=claude:" + pin.group(1)) if claude_path(pin.group(1)) else ""
     m = _re.search(r"resume\s+([0-9a-f-]{36})", cmd)
     files = codex_files(200)        # newest first
     hist = ""
@@ -12300,10 +12435,12 @@ def transcript_for(n, cmd):
             if want2 and x.get("cwd") == want2:
                 hist = "codex?file=" + x["file"]
                 break
-    if not hist:
+    if not hist and not is_claude:
         # A session started fresh -- "cd <dir> && codex" -- carries no
         # id to match on, so its transcript is found by folder: the
-        # newest rollout whose cwd is the one the command cd's to.
+        # newest rollout whose cwd is the one the command cd's to. Never
+        # for a Claude card: with no conversation of its own yet, a Claude
+        # fork of a codex session showed the codex conversation as its own.
         cm = _re.search(r"cd\s+(\S+)", cmd)
         if cm:
             try:
@@ -13024,6 +13161,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": "bad name"}))
                 return
             self._send(200, json.dumps({"said": said_recent(n)}))
+        elif self.path.startswith("/api/transcript"):
+            # The transcript a session page shows, as the page itself names
+            # it at load: for a page opened before there was one.
+            from urllib.parse import parse_qs, urlparse
+            n = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
+            if not n or not all(c.isalnum() or c in "-_" for c in n):
+                self._send(400, json.dumps({"error": "bad name"}))
+                return
+            try:
+                cmd = (Path.home() / ".dtach" / (n + ".cmd")).read_text()
+            except OSError:
+                cmd = ""
+            ref = transcript_for(n, cmd)
+            self._send(200, json.dumps({"file": ref.split("file=", 1)[1] if ref else ""}))
         elif self.path.startswith("/api/goal"):
             # The goal a codex session is working to, from its transcript's
             # last goal event; null for none, or for a Claude session.

@@ -63,8 +63,23 @@ st, body = get("/api/status")
 check("the dashboard answers", st == 200, st)
 cards = json.loads(body) if st == 200 else []
 
-out = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"], capture_output=True, text=True)
-tmuxes = [s for s in out.stdout.split() if s != "roost-web"]
+# An agent under tmux, not any tmux session: an agent may start a preview
+# server in one (epsilon-web ran a site's serve.py), and that is not a
+# card that slipped back under tmux. So: a session whose panes run Claude
+# Code or codex, anywhere in their process trees.
+def _agent_in(pid):
+    try:
+        kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+        cmd = open("/proc/%s/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return False
+    return bool(re.search(r"(^|/)(claude|codex)( |$)", cmd)) or any(_agent_in(k) for k in kids)
+
+
+out = subprocess.run(["tmux", "list-panes", "-a", "-F", "#{session_name} #{pane_pid}"],
+                     capture_output=True, text=True)
+tmuxes = sorted({ln.split()[0] for ln in out.stdout.splitlines()
+                 if ln.split()[0] != "roost-web" and _agent_in(ln.split()[1])})
 check("no agent under tmux (only roost-web)", not tmuxes, " ".join(tmuxes))
 
 for c in cards:
@@ -73,7 +88,7 @@ for c in cards:
         continue
     page = href.split("name=", 1)[1] if "name=" in href else ""
     st, html = get("/" + href)
-    m = re.search(r'const FILE = "([^"]*)"', html)
+    m = re.search(r'(?:const|let) FILE = "([^"]*)"', html)
     check("@%s has a web view" % page, st == 200 and m and m.group(1), (st, m and m.group(1)))
     # ...and it loads, the request the page makes, rendered. Naming the
     # conversation passed for alphacc2 while every load of it was a 500: one
@@ -141,7 +156,7 @@ for c in cards:
         pages[href.split("name=", 1)[1]] = href
 for page in sorted({r["name"] for r in said} & set(pages)):
     st, html = get("/" + pages[page])
-    m = re.search(r'const FILE = "([^"]*)"', html)
+    m = re.search(r'(?:const|let) FILE = "([^"]*)"', html)
     fname = m.group(1) if m else ""
     path = srv.claude_path(fname[7:]) if fname.startswith("claude:") else srv._codex_path(fname) if fname else None
     mine = sorted((r for r in said if r["name"] == page), key=lambda r: r["t"])

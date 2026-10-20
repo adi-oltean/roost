@@ -111,7 +111,11 @@ has "the card is in the config" "$(cat "$S/app/config.json")" '"alpha"'
 # Its dtach definition at once: without one, its first Start made a tmux
 # session, and with it tmux's mouse mode, which took every drag as its own.
 ALPHACMD=$(cat "$S/h/.dtach/alpha.cmd" 2>/dev/null)
-has "a Claude card gets a dtach definition" "$ALPHACMD" "cd $S/h/src/alpha && claude --continue"
+has "a Claude card gets a dtach definition" "$ALPHACMD" "cd $S/h/src/alpha && claude --resume "
+# On a conversation id of its own, not --continue: that took the newest
+# conversation in the folder, and a fork came up inside another card's.
+has "on a conversation id of its own" "$ALPHACMD" '--session-id '
+hasnt "not whichever conversation is newest in the folder" "$ALPHACMD" '--continue'
 has "which carries its roost name" "$ALPHACMD" 'ROOST_NAME=alpha'
 hasnt "and no tmux in it" "$ALPHACMD" 'tmux'
 AGAIN=$(C -X POST "http://localhost/api/session?path=$S/h/src/alpha&start=0")
