@@ -57,7 +57,8 @@ machine, through the real route; and check the live machine after deploy.
 | requirement | test |
 |---|---|
 | No agent runs under tmux; a Claude card starts from a dtach definition | `tests/test.sh` (new card), `tests/live_check.py` |
-| A tap on a card shows its actions -- open, start, stop, fork, end -- and opens nothing; stop and end ask first; no start/stop buttons beside the cards | `tests/browser.js` (fails on dd46827) |
+| A tap on a card shows its actions -- open, start, stop, fork, rename, end -- and opens nothing; stop and end ask first; no start/stop buttons beside the cards | `tests/browser.js` (fails on dd46827) |
+| A card can be renamed: a fork is named by rule (a Claude Code session beside codex's `zeta-cx` came out `zeta-cxcc`), and the rule cannot know the name meant. Asked in place of the card's buttons; the same folder, conversation and place on the dashboard; its definition, the name it exports, its saved terminal output, held forwards and drafts move with it. Only a stopped session -- a running one carries its old name in its environment. A refusal is said beside the box (said only in the line at the top of the page, "typed the name, pressed Enter, nothing happened"); for a running session the button becomes "stop & rename", and a second tap stops it, renames it and starts a Claude card again -- nothing is stopped for a name that cannot be had, and a codex terminal is left stopped. A name in use, or one that is not letters, digits, `-` and `_`, is refused | `tests/test.sh` (the route), `tests/rename_unit.py` (a machine with a display suffix), `tests/browser.js` (the menu) |
 | Sessions in one folder share a row: one card shown, the rest as pills beside it in their state's colour; a pill or (phone) a swipe flips to one, remembered on the device | `tests/browser.js` (desktop and phone) |
 | A pill dragged sideways (mouse at once, finger after a hold) reorders its row's sessions, and the order is kept | `tests/browser.js` (desktop and phone; fails on e53ce4e) |
 | The card's grip (or a held finger) drags it sideways past the pills to reorder its row, and up or down to move the whole row; the first movement decides | `tests/browser.js` (desktop and phone; sideways fails on 58adfee; up/down with a second row made for it, so it cannot pass with nothing to move) |
@@ -67,6 +68,7 @@ machine, through the real route; and check the live machine after deploy.
 | Answer buttons (Yes, Always, No) say "sending…" at once and hold until the server replies; every button shows its press; a refusal banner clears itself; a goal tap's outcome shows beside the button, for a few seconds | `tests/browser.js`, `tests/hist_live.sh` (fail on a2b356e) |
 | A first message to a codex started a minute earlier reaches it. Seen lost once (codex 0.163, a new folder, 80s after start, sent from the web tab with no terminal tab open): never in the composer, no transcript. Not a trust or update menu (neither shown), not a long-paste problem (a 2000-char message submits to a throwaway 0.163), not the socket. The session took /status afterwards. Cause unknown: watch with the terminal tab open if it recurs | **GAP** |
 | Requests answer promptly in the first minute after a restart. Today the background pre-read of the newest transcripts and every open tab reconnecting at once can hold a web view load past 30s (a large session's, after deploying 1655c51's successor; 17ms once settled) | **GAP** |
+| A forward from the web view says where it went, or why it could not go, on a phone over a bad link too. `tests/browser.js`'s two toast checks fail on `browser.sh phone airplane` (033f980 and after; the requests themselves are made): the toast is gone or not yet up when read 800ms later. Not in `all.sh`, which runs phone at lan and high | **GAP** |
 | An open session page reloads onto a new build by itself -- every few seconds, and at once when the tab is looked at again, even with its timers frozen in the background | `tests/browser.js` (the second fails on 1655c51) |
 | What a session is doing and (codex) its goal share one line above the box: the state at the left, "goal ... change" at the right, on desktop and at a phone's width; with no goal, just "set goal" | `tests/hist_live.sh` (fails on 3d608d9); `tests/shots.sh` say-empty, say-phone-empty |
 | A goal's status shows ahead of the objective, whole, however long the objective (beta's and alpha's paused goals showed nothing) | `tests/hist_live.sh` (desktop and phone; fails on b3f38c9) |
@@ -93,6 +95,8 @@ machine, through the real route; and check the live machine after deploy.
 | The time sessions spend waiting on you is measured, with what they waited on, and shown on each session's own card | `tests/waited_unit.py`, `tests/say_e2e.py`, `tests/browser.js` |
 | A new Claude card (from the picker or a fork) starts on a conversation id of its own (`--resume <id> \|\| --session-id <id>`), not `--continue` -- which on 2026-10-09 put a new card inside another card's live conversation. Cards made before this keep their definitions | `tests/test.sh` (new card), `tests/transcript_unit.py` (fail on 5386584) |
 | A Claude card's web view shows its own Claude conversation or nothing -- never a codex rollout found by folder (epsiloncc2, a Claude fork of a codex session, showed the codex conversation), and a pinned card never another card's in the same folder | `tests/transcript_unit.py` (fails on 5386584) |
+| A session's web view follows the conversation running now: a session that logged its end, or events from before its current process started, do not name it. After a reboot delta's codex started anew while its page kept showing the October conversation, and messages sent there sat "queued" | `tests/sid_unit.py` (fails on 5fd612d) |
+| The new-session picker has two tabs: "on this machine" (the folder tree, and a new repository) and, with `repo_sources` set, "clone from GitHub" -- the repositories of those orgs and users (listed through gh) not already on disk, known by origin whatever the folder is called. Public ones are marked `public`, in both tabs. Choosing one clones it into src_dir and makes its card; only a listed repository can be cloned, and every card check is made before cloning | `tests/test.sh`, `tests/browser.js` (fail on 033f980), `tests/live_check.py` (the live listing) |
 | After a reboot, `scripts/restart.sh` brings back what was running before it -- codex terminals included -- and nothing that was stopped; its hints name dtach, not tmux; its test never touches the live tailnet mapping | `tests/restart_test.sh`, `running_unit.py` |
 
 ## Web view and message box
@@ -121,6 +125,104 @@ machine, through the real route; and check the live machine after deploy.
 |---|---|
 | PDFs open in Chrome; everything else raw stays sandboxed | `tests/test.sh` |
 | The viewer refuses credentials and stays under its roots | `tests/test.sh`, `SECURITY.md` |
+| Notes on a file: selecting text in the file viewer offers the same Ask, Explain, Expand, Fix and Mark as the web view; the notes collect in a column beside the document (desktop) or a sheet over its foot (phone), kept per file, and go as one message naming the file to a session you choose -- through the message box's own route, so a session with no agent in front or stopped on a question refuses and the notes stay | `tests/browser.js` (desktop and phone; fails on c704dd0: no notes in the viewer), `tests/say_e2e.py` |
+| The session offered first is the one that last wrote the file, from roost-watch's own log of finished writes (paths only; no conversation is read), believed only from the folder that session runs in; failing that, one whose folder holds it, and every session sharing that folder is among the choices. Only sessions with an agent running | `tests/docsess_unit.py`, `src/roost-watch --test`, `tests/say_e2e.py` (the three fail on c704dd0) |
+
+## Messages between sessions
+
+| requirement | test |
+|---|---|
+| A session picked by its name -- "Forward to…", a note's "send to" -- is reached, whatever another session is called on the side: a session's own name outranks another's alias. A forward to `alphacc2` was refused as "ambiguous: claude:alphacc2, claude:omega2". Two sessions sharing the name itself, or an alias, are still refused | `tests/resolve_unit.py` (fails on the commit before, with that refusal) |
+| A session's alias is the name in the record of its own process, not of the first live record whose folder matches: an agent that changes directory into another card's folder lent that card its name | `tests/resolve_unit.py` |
+| Two cards never run one conversation. A card defined as `cd <folder> && claude --continue`, with no conversation of its own pinned, continues whatever conversation was last active in that folder -- another card's, if that card's agent had changed directory there. Seen after a restart: two Claude processes on one conversation, the second card with the first one's name and no web view. Cards made since pin their own (`claude_launch`); the older definitions are not migrated | **GAP** |
+
+## Links in the web view
+
+| requirement | test |
+|---|---|
+| A file an answer names is a link in a Claude session's web view, as it is in its terminal tab. A bare name is resolved against the conversation's folder, and that is the one its own latest lines were written in -- not a per-PID session record's: one conversation has several of those, and a session resumed in a worktree was read against the folder it began in, so none of its files were linked | `tests/claudecwd_unit.py` (fails on the commit before); on the live machine `tmp/ro/linkreal.sh <session> <name>` |
+
+| A name becomes a link once its file exists, and stops being one when it is gone. Today an entry's rendering is kept for as long as the server runs: an answer shown before its file was written stays unlinked, and a link to a file since moved stays (it opens "no such file") | **GAP** |
+
+## Codex threads that fork
+
+| requirement | test |
+|---|---|
+| The web view of a codex session shows what its terminal shows when codex has forked the thread. codex 0.172 starts a new thread, with a new id and its own rollout, for a side chat (`/btw`: `thread_source: tui_side_chat`) and each time a turn is stopped by a safety check and retried reworded (`turn_trigger: safety_recourse_follow_up`); the fork's rollout holds only its own records and names its parent (`forked_from_id`, `forked_from_ordinal_exclusive`, `history_base`). The page follows the newest thread under the session's name, so after a fork it shows a few kilobytes -- a prompt nobody typed -- where the terminal shows the whole conversation; seen on a session five forks deep. Now: the parent chain's history up to each fork (cut by time, so a parent that went on is not lent to its fork), a mark where codex changed thread, then the fork's own; a side chat's start and end do not move the page | `tests/fork_unit.py` (8 of its checks fail on 3a1d6bb); on the live machine `tmp/ro/forkreal.sh beta` (5504 entries where the page had 2) |
+| A message sent from the box is settled against the whole conversation -- every thread of the chain and the side chats opened from it -- not the newest thread alone: three answered in a `/btw` side chat and a "go" recorded in an earlier fork were all reported as never received | `tests/fork_unit.py` |
+| A codex split screen has a page for each thread: `t?name=<session>` is the main thread, `<session>-side` its first side chat, `-side2` the next, each on the session's one terminal and linking to the others. A side chat works beside the main thread -- one ran 58 turns and 860 tool calls -- and none of it was to be seen. A session really named `x-side` keeps its name; a side that does not exist shows no conversation, not the main one | `tests/side_unit.py` (fails on the commit before), `tests/say_e2e.py`; on the live machine `tmp/ro/sidereal.sh <session>` |
+| A message is typed into the thread whose page sent it, or not at all. Which panel has the keyboard is read from the status line codex draws under it (`… · Side from main thread · … · ^/ to switch`): the main page refuses while the side has it, the side page unless the side is known to. Three messages sent from the main page were answered in a side chat | `tests/side_unit.py`, `tests/say_e2e.py` |
+| The main panel's own status line has not been seen, only the side's: a switch line that does not name the side is taken to be the main panel's. And roost does not move the keyboard itself (ctrl-/): the page says to press it in the terminal | **GAP** |
+| With "tool calls" ticked the web view of a forked thread shows the whole conversation too. Today that view re-reads the one file, so a fork shows only its own records | **GAP** |
+
+## The live check itself
+
+| requirement | test |
+|---|---|
+| `tests/live_check.py` passes on a healthy machine. Two failures after the notes-on-files deploy, neither from it: a Claude card whose definition predates `ROOST_NAME` and has run no hook since it started names no conversation (its page has no web view until it is restarted); and a message sent from the box before a `/clear` is looked for in the conversation that came after it, and reported as never received | **GAP** |
+
+## The agents' shell
+
+| requirement | test |
+|---|---|
+| A script under `tmp/ro` cannot write: not in the repository, not in `$HOME`, not in `/tmp`, screenshots included (those belong in `tmp/ra`). It runs through `src/roost-ro`, under bubblewrap with every filesystem read-only and a private `TMPDIR`; where the policy has `ro_sandbox` (this repository does) the guard refuses it run any other way, and the allow rule names the launcher. It stops writes to files, not a POST or a push | `src/roost-ro --test` (with its control: the same write lands unprotected), `src/roost-guard --test` (the `ro-sandbox` cases) |
+| The same on the rest of the machine: `ro_sandbox` in `~/.roost/guard.json`, and each session's allow rule changed from `bash tmp/ro/*.sh` to the launcher. Not done: other repositories' `tmp/ro` holds scripts that write, as this one's did (test harnesses, redirects), and each would start failing mid-work | **GAP** |
+
+## Security rules
+
+| requirement | test |
+|---|---|
+| Who may in: exactly one login header, of an allowed account, to an expected host; a refused login is shown escaped | `tests/security_e2e.py`; `tests/mutants.py` takes each rule out and sees it caught |
+| What another site can make the browser do: a top-level visit to the dashboard and nothing else; every route that changes something is a POST behind same-origin | `tests/security_e2e.py`, `tests/mutants.py` |
+| The file viewer hands over no credential -- by name, by a link to one, by a second name for one -- and nothing outside its roots; finding a file by name cannot climb | `tests/security_e2e.py`, `tests/mutants.py` |
+| Looking at a folder runs nothing its `.git/config` names (fsmonitor, a clean filter), with the control that plain git does run them | `tests/security_e2e.py`, `tests/mutants.py` |
+| Pages run script by nonce only, a new one each answer; nothing may be framed by another site or sniffed | `tests/security_e2e.py`, `tests/mutants.py` |
+| Markup in what an agent wrote or a file contained stays text in every renderer -- markdown, JSON, CSV, terminal colour -- and a value embedded in a page script cannot end it | `tests/render_unit.py` |
+| A markdown link goes where it says: an address with `&` in it was escaped twice and led to a parameter called `amp;c`; its copy button copied `&amp;` | `tests/render_unit.py` (fails on the commit before) |
+| The hooks, run as an agent runs them: a refusal in the hook's JSON or as exit 2, an allowed command in silence, either agent's payload shape, policy files, the log; the sensor never prints, never fails, never keeps what was written | `tests/hooks_e2e.py` |
+
+| A forward between sessions: a slot holds and sends nothing; a person sends it, once; an answer owes one reply back and no more; the one automatic route never sends an answer to a forward, nor more than once a minute; a forward from the web view goes to the message box, never the terminal | `tests/slots_unit.py`, `tests/say_e2e.py` |
+| `auto_decline` only ever says no: never to an allowed or a destructive command, Escape once per question, the reason typed only at a session back at its prompt, and a session that did not move is left alone and reported | `tests/decline_unit.py` |
+| A message from one agent to another loses every control character, arrives as one bracketed paste and one Enter, and a forward goes one hop | `tests/ccmsg_unit.py` |
+
+## Kept, though rarely used
+
+`/logs` (any tmux pane; today the only one is the server's own, so it is
+where the server's log can be read from a phone), `/codex` (any transcript
+by file, including conversations no card points at) and `/terminals`, with
+the tmux paths under them. Asked whether to remove them (2026-12): no --
+not without knowing they are dead. `tests/security_e2e.py` checks each page
+answers and that `/api/type` and `/api/pane` take only a session tmux
+reports.
+
+## A card's question survives a refresh
+
+| requirement | test |
+|---|---|
+| A question a card is asking -- fork as which agent, rename to what -- is not redrawn away by a refresh that answers late: on a phone over a slow link one asked for before the rename box opened arrived after it, and the box and what was typed in it were gone | `tests/browser.js` on `phone high` (failed twice running on the commit before) |
+
+## Codex goals
+
+| requirement | test |
+|---|---|
+| A goal set with `/goal <words>` shows on the session's page, whichever way codex recorded it: the `thread_goal_updated` event (to 0.172), or -- by 0.179 -- a tool output named `goal_objective` with no event. The second went unread: a goal was set from the box, ran for 1h40, and the page showed none | `tests/codexscan_unit.py` (fails on the commit before) |
+| The newer form says nothing of a goal being paused, finished or cleared, so the page shows it as active for good; and what `/goal pause` and `/goal resume`, which the chip sends, do on codex 0.180 has not been seen | **GAP** |
+
+## Updates across every session
+
+| requirement | test |
+|---|---|
+| The dashboard says which version of each agent is installed and which sessions still run an older one, behind a cog that is the last thing in its header; "check again" re-reads it | `tests/test.sh` (the route, on stand-in agents), `tests/browser.js` (the panel) |
+| A restart of every session of an agent -- those behind, or all -- asks first, runs in the background one session after another, and answers for each: what was done, or why it was left. Only an idle session. A Claude card comes back on the conversation it is in (a `--continue` definition is pinned first); one sitting in another card's conversation is left for a person; a codex terminal is pinned to the thread it is on, a fork included, since a bare `codex` begins a new one. One session's failure does not stop the run | `tests/manage_unit.py`, `tests/browser.js`, `tests/test.sh` |
+| On the live machine the rules were first run by hand (2026-12-21): 17 of 22 Claude cards restarted onto the new version, each on its own conversation; three found in another card's conversation were left. A real codex restart through the cog has not been seen: `codex resume <thread id>` on a forked thread, and what becomes of an open side chat, are assumptions | **GAP** |
+| The cog does not install an update, nor say that a newer version exists than the one installed | **GAP** |
+
+## The tests' own cost
+
+| requirement | test |
+|---|---|
+| `tests/all.sh` is short enough to run before every deploy: four lanes at once, about 8 minutes (it was 21 one after another), each line saying how long its harness took | the `total` line it prints |
+| What no harness reaches is knowable: `bash tests/coverage.sh` lists the lines, functions and routes of roost's Python that nothing ran (77% of executable lines at the time of writing) | not a gate |
 
 ## Rules for the tests themselves
 

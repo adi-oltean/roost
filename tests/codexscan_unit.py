@@ -97,6 +97,30 @@ with open(g, "w") as fh:
     tail = (4 << 20) - len(line) // 2
     fh.write(("z" * (tail - 1)) + "\n")
 check("a goal line across a chunk boundary is read whole", m.goal_of_file(g), {"objective": "STRADDLE.md", "status": "complete"})
+# codex 0.179 on: no event. "/goal <words>" is a user message, the goal the
+# output of a tool call named goal_objective, and a world_state record
+# after it names the goal only by hash. A goal set this way ran for 1h40
+# with the page saying there was none.
+newform = lambda obj: json.dumps({"type": "response_item", "payload": {
+    "type": "function_call_output", "name": "goal_objective", "namespace": "agent", "output": obj}}) + "\n"
+world = json.dumps({"type": "world_state", "payload": {"full": True, "state": {
+    "additional_context": {"goal_objective": ["803737e5", "fco_01"]}}}}) + "\n"
+with open(g, "w") as fh:
+    fh.write(ev("complete", "AN-OLD-ONE.md"))
+    fh.write(json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "/goal Finalize the specification"}]}}) + "\n")
+    fh.write(newform("Finalize the specification. Follow AGENTS.md."))
+    fh.write(pad * 50 + world + pad * 50)
+check("a goal recorded the newer way is read, as active -- past the record that names it only by hash",
+      m.goal_of_file(g), {"objective": "Finalize the specification. Follow AGENTS.md.", "status": "active"})
+c = m.rollout_conv(g)
+check("and it is marked in the conversation, once",
+      [b for r, b in c["rows"] if r == "goal"], ["goal: AN-OLD-ONE.md · complete", "goal: Finalize the specification. Follow AGENTS.md."])
+check("a tool output of another name is no goal", m._goal_of({"type": "response_item", "payload": {
+    "type": "function_call_output", "name": "spawn_agent", "output": "x"}}), None)
+with open(g, "a") as fh:
+    fh.write(ev("paused", "LATER.md"))
+check("the newest of the two forms wins", m.goal_of_file(g), {"objective": "LATER.md", "status": "paused"})
 shutil.rmtree(tmp)
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

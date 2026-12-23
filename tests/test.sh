@@ -16,7 +16,8 @@ cp -r src/server.py src/ccmsg src/roost-guard src/roost-watch scripts/attach.sh 
 cat > "$S/app/config.json" <<JSON
 { "allow_logins": ["t@x"], "folders": [], "src_dir": "$S/h/src",
   "socket": "$SOCK", "ttyd_socket": "$S/h/.dtach/t.sock",
-  "claude_md_template": "$S/tmpl" }
+  "claude_md_template": "$S/tmpl",
+  "repo_sources": [{"org": "acme"}, {"user": "me"}] }
 JSON
 
 # A CLAUDE.md template: the instruction files are copied, the rest is not --
@@ -28,6 +29,7 @@ git -C "$S/tmpl" init -q
 git -C "$S/tmpl" add -A
 git -C "$S/tmpl" -c user.name=t -c user.email=t@x commit -q -m tmpl
 printf '[user]\n\tname = t\n\temail = t@x\n' > "$S/h/.gitconfig"   # the server's HOME
+bash tests/fakegh.sh "$S"
 
 # fixtures
 printf '{\n  "a": [1, 2, {"b": "x"}],\n  "c": true\n}\n' > "$S/h/src/demo/d.json"
@@ -39,13 +41,18 @@ chmod 700 "$S/tmux"
 ln -sf "$HOME/.local/bin/dtach" "$S/bin/dtach"
 # Stub agents: a disposable instance never runs the real ones.
 for a in claude codex; do
-  printf '#!/bin/sh\necho "stub %s ready"\nexec sleep 3600\n' "$a" > "$S/bin/$a"
+  printf '#!/bin/sh\n[ "$1" = --version ] && { echo "9.9.9 (stub %s)"; exit 0; }\necho "stub %s ready"\nexec sleep 3600\n' "$a" "$a" > "$S/bin/$a"
   chmod +x "$S/bin/$a"
 done
 # repositories to find: one at the top, one nested
 mkdir -p "$S/h/src/alpha" "$S/h/src/work/beta" "$S/h/src/plain"
 git -C "$S/h/src/alpha" init -q
 git -C "$S/h/src/work/beta" init -q
+# me/notes, cloned under another folder name: the picker must see it as on
+# disk by its origin, not by its name.
+mkdir -p "$S/h/src/work/mynotes"
+git -C "$S/h/src/work/mynotes" init -q
+git -C "$S/h/src/work/mynotes" remote add origin git@github.com:me/notes.git
 ( cd "$S/app" && PATH="$S/bin:/usr/bin:/bin" TMUX_TMPDIR="$S/tmux" HOME="$S/h" nohup python3 server.py > "$S/srv.log" 2>&1 & )
 sleep 2
 if [ ! -S "$SOCK" ]; then echo "FAIL: server did not start"; cat "$S/srv.log"; exit 1; fi
@@ -153,6 +160,88 @@ GETSTOP=$(C -s -o /dev/null -w '%{http_code}' "http://localhost/api/stop?name=te
 if [ "$GETSTOP" != 200 ]; then pass "stop is not a GET"; else fail "stop is not a GET"; fi
 has "every card has a stop button" "$(C http://localhost/)" 'function stopButton'
 
+echo "rename"
+# alpha is a Claude card that was never started; betacx a codex terminal,
+# stopped above. A name is a card's, a definition's and the name the session
+# exports -- all three move, and nothing else about the session does.
+SID_BEFORE=$(grep -o -- '--resume [0-9a-f-]*' "$S/h/.dtach/alpha.cmd")
+REN=$(C -X POST "http://localhost/api/rename?name=alpha&to=alpha-cc")
+has "a stopped Claude card is renamed" "$REN" '"name": "alpha-cc"'
+has "the config has the new name, on the same folder" "$(python3 -c "
+import json; print([e for e in json.load(open('$S/app/config.json'))['folders'] if isinstance(e, dict) and e.get('name') == 'alpha-cc'])")" "'path': 'alpha'"
+hasnt "and not the old one" "$(python3 -c "
+import json; print([e if isinstance(e, str) else e.get('name') for e in json.load(open('$S/app/config.json'))['folders']])")" "'alpha'"
+NEWCMD=$(cat "$S/h/.dtach/alpha-cc.cmd" 2>/dev/null)
+has "its definition moved with it" "$NEWCMD" "cd $S/h/src/alpha && claude --resume "
+has "exporting the new name" "$NEWCMD" 'ROOST_NAME=alpha-cc;'
+has "on the conversation it had" "$NEWCMD" "$SID_BEFORE"
+if [ -e "$S/h/.dtach/alpha.cmd" ]; then fail "and the old definition is gone"; else pass "and the old definition is gone"; fi
+has "the dashboard shows it under the new name" "$(C http://localhost/api/status)" '"name": "alpha-cc"'
+RENT=$(C -X POST "http://localhost/api/rename?name=term:betacx&to=beta-cx")
+has "a stopped codex terminal is renamed" "$RENT" '"name": "term:beta-cx"'
+has "its definition too, exporting the new name" "$(cat "$S/h/.dtach/beta-cx.cmd" 2>/dev/null)" 'ROOST_NAME=beta-cx;'
+if [ -e "$S/h/.dtach/betacx.cmd" ]; then fail "the old terminal definition is gone"; else pass "the old terminal definition is gone"; fi
+has "a name another card has is refused" "$(C -X POST "http://localhost/api/rename?name=alpha-cc&to=beta-cx")" 'already a card'
+has "a name that is a path is refused" "$(C -X POST "http://localhost/api/rename?name=alpha-cc&to=../x")" 'letters, digits'
+has "its own name is refused" "$(C -X POST "http://localhost/api/rename?name=alpha-cc&to=alpha-cc")" 'its name already'
+has "a card that does not exist is refused" "$(C -X POST "http://localhost/api/rename?name=nosuch&to=x")" 'unknown session'
+has "and a terminal that does not" "$(C -X POST "http://localhost/api/rename?name=term:../x&to=y")" 'unknown session'
+START=$(C -X POST "http://localhost/api/press?name=term:beta-cx")
+sleep 1.5
+has "a running session is not renamed" "$(C -X POST "http://localhost/api/rename?name=term:beta-cx&to=other")" 'stop it first'
+if [ -f "$S/h/.dtach/beta-cx.cmd" ] && [ ! -e "$S/h/.dtach/other.cmd" ]; then pass "and nothing of it moved"; else fail "and nothing of it moved"; fi
+GETREN=$(C -s -o /dev/null -w '%{http_code}' "http://localhost/api/rename?name=alpha-cc&to=zz")
+if [ "$GETREN" != 200 ] && [ -f "$S/h/.dtach/alpha-cc.cmd" ]; then pass "rename is not a GET"; else fail "rename is not a GET"; fi
+# stop=1 is the page's second tap, after "it is running": stop it and rename it.
+BADSTOP=$(C -X POST "http://localhost/api/rename?name=term:beta-cx&to=alpha-cc&stop=1")
+has "asked to stop it for a name that cannot be had, it is refused" "$BADSTOP" 'already a card'
+if [ -S "$S/h/.dtach/beta-cx" ]; then pass "and nothing was stopped for it"; else fail "and nothing was stopped for it"; fi
+FORCE=$(C -X POST "http://localhost/api/rename?name=term:beta-cx&to=beta-codex&stop=1")
+has "asked to, a running codex terminal is stopped and renamed" "$FORCE" '"name": "term:beta-codex"'
+has "and not started again: that would begin a new conversation" "$FORCE" 'start it when you want it back'
+sleep 0.5
+if [ ! -e "$S/h/.dtach/beta-cx" ] && [ ! -e "$S/h/.dtach/beta-codex" ] && [ -f "$S/h/.dtach/beta-codex.cmd" ]; then
+  pass "it is down, its definition under the new name"; else fail "it is down, its definition under the new name"; fi
+C -X POST "http://localhost/api/press?name=alpha-cc" > /dev/null
+sleep 2
+if [ -S "$S/h/.dtach/alpha-cc" ]; then pass "(a Claude card, started)"; else fail "(a Claude card, started)"; fi
+FC=$(C -X POST "http://localhost/api/rename?name=alpha-cc&to=alpha-two&stop=1")
+has "asked to, a running Claude card is stopped, renamed" "$FC" '"name": "alpha-two"'
+has "and started again" "$FC" 'started again'
+sleep 2
+if [ -S "$S/h/.dtach/alpha-two" ] && [ ! -e "$S/h/.dtach/alpha-cc" ]; then pass "it is up under the new name, and only there"; else fail "it is up under the new name, and only there"; fi
+has "on the conversation it had" "$(cat "$S/h/.dtach/alpha-two.cmd" 2>/dev/null)" "$SID_BEFORE"
+C -X POST "http://localhost/api/stop?name=alpha-two" > /dev/null
+
+echo "management"
+# The cog: what is installed, which sessions run, a restart for them.
+MG=$(C "http://localhost/api/manage")
+has "says which Claude Code is installed" "$(printf '%s' "$MG" | python3 -c 'import json,sys;print(json.load(sys.stdin)["claude"]["installed"])')" '9.9.9'
+has "and which codex" "$(printf '%s' "$MG" | python3 -c 'import json,sys;print(json.load(sys.stdin)["codex"]["installed"])')" '9.9.9'
+has "lists every Claude card" "$(printf '%s' "$MG" | python3 -c 'import json,sys;print([s["name"] for s in json.load(sys.stdin)["claude"]["sessions"]])')" "'alpha-two'"
+has "and every codex terminal, running or not" "$(printf '%s' "$MG" | python3 -c 'import json,sys;print([(s["name"], s["running"]) for s in json.load(sys.stdin)["codex"]["sessions"]])')" "('term:beta-codex', False)"
+has "with no restart under way" "$(printf '%s' "$MG" | python3 -c 'import json,sys;print(json.load(sys.stdin)["job"]["running"])')" 'False'
+has "an agent it does not run is refused" "$(C -X POST "http://localhost/api/manage/restart?agent=emacs&scope=all")" '"error"'
+C "http://localhost/api/manage/restart?agent=codex&scope=all" > /dev/null
+has "a GET starts nothing" "$(C "http://localhost/api/manage" | python3 -c 'import json,sys;j=json.load(sys.stdin)["job"];print(j["running"], j["rows"])')" 'False []'
+C -X POST "http://localhost/api/press?name=term:beta-codex" > /dev/null
+sleep 1.5
+GO=$(C -X POST "http://localhost/api/manage/restart?agent=codex&scope=all")
+has "a restart of all codex terminals is started" "$GO" '"result": "started"'
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  JOB=$(C "http://localhost/api/manage" | python3 -c 'import json,sys;j=json.load(sys.stdin)["job"];print(j["running"], [(r["name"], r["result"]) for r in j["rows"]])')
+  case "$JOB" in False*) break;; esac
+  sleep 1
+done
+has "it finishes, and answers for every terminal by name" "$JOB" "('beta-codex', "
+# The stand-in is a shell script that becomes `sleep`: there is no codex
+# process under its socket, so it is not something to restart -- skipped,
+# with the reason, and left as it was. What a real codex is restarted as is
+# tests/manage_unit.py's.
+has "a terminal with no codex running in it is skipped, and said to be" "$JOB" "('beta-codex', 'skipped: not running')"
+if [ -S "$S/h/.dtach/beta-codex" ]; then pass "and is left as it was"; else fail "and is left as it was"; fi
+C -X POST "http://localhost/api/stop?name=term:beta-codex" > /dev/null
+
 echo "new repository"
 NEW=$(C -X POST "http://localhost/api/session?path=$S/h/src&name=fresh&create=1&start=0")
 has "creates one at the root, which is not a repository" "$NEW" '"name": "fresh"'
@@ -180,8 +269,37 @@ OUTNEW=$(C -X POST "http://localhost/api/session?path=/tmp&name=zzz&create=1&sta
 has "refuses a parent outside the root" "$OUTNEW" '"error"'
 if [ -e /tmp/zzz ]; then fail "and creates nothing there"; else pass "and creates nothing there"; fi
 
+echo "repositories on GitHub"
+REMOTE=$(C "http://localhost/api/remote")
+has "names the configured sources" "$REMOTE" '"sources": ["acme", "me"]'
+has "lists an organization's repositories" "$REMOTE" '"full": "acme/widget"'
+has "and a user's private ones" "$REMOTE" '"full": "me/notes"'
+has "and their public ones" "$REMOTE" '"full": "me/dots"'
+hasnt "but not another owner's" "$REMOTE" 'someoneelse'
+has "says which are public" "$(printf '%s' "$REMOTE" | python3 -c 'import json,sys;print(sorted(r["full"] for r in json.load(sys.stdin)["repos"] if r["public"]))')" "['acme/old', 'acme/site.io', 'me/dots']"
+has "newest push first" "$(printf '%s' "$REMOTE" | python3 -c 'import json,sys;print([r["name"] for r in json.load(sys.stdin)["repos"]][:2])')" "['site.io', 'widget']"
+has "knows a clone by its origin" "$(C "http://localhost/api/repos")" '"gh": "me/notes"'
+CL=$(C -X POST "http://localhost/api/session?clone=acme/site.io&start=0")
+has "clones one and makes its card" "$CL" '"name": "site-io"'
+if [ -d "$S/h/src/site.io/.git" ]; then pass "into the root, under its own name"; else fail "into the root ($CL)"; fi
+has "the card points at it" "$(cat "$S/app/config.json")" '"path": "site.io"'
+has "from GitHub" "$(git -C "$S/h/src/site.io" remote get-url origin)" "https://github.com/acme/site.io.git"
+CL2=$(C -X POST "http://localhost/api/session?clone=acme/site.io&name=again&start=0")
+has "refuses to clone over a folder" "$CL2" 'already exists'
+CLX=$(C -X POST "http://localhost/api/session?clone=evil/x&start=0")
+has "refuses a repository not listed" "$CLX" 'not among the configured'
+if [ -e "$S/h/src/x" ]; then fail "and clones nothing"; else pass "and clones nothing"; fi
+CLN=$(C -X POST "http://localhost/api/session?clone=acme/widget&name=alpha-two&start=0")
+has "refuses a card name in use before cloning" "$CLN" 'already a card'
+if [ -e "$S/h/src/widget" ]; then fail "and leaves no clone behind"; else pass "and leaves no clone behind"; fi
+CLC=$(C -X POST "http://localhost/api/session?clone=acme/widget&agent=codex&start=0")
+has "a codex terminal from a clone" "$CLC" '"name": "term:widget"'
+GETCL=$(C -s -o /dev/null -w '%{http_code}' "http://localhost/api/session?clone=me/dots")
+if [ "$GETCL" != 200 ] && [ ! -e "$S/h/src/dots" ]; then pass "cloning is not a GET"; else fail "cloning is not a GET"; fi
+
 PICKER=$(C http://localhost/)
 has "new-repository button in the picker" "$PICKER" 'id="pnew"'
+has "a GitHub tab beside it, for the configured sources" "$PICKER" 'const GH_SOURCES = ["acme", "me"];'
 has "with the template choice" "$PICKER" 'id="ptmpl"'
 has "picker button in the toolbar" "$PICKER" 'id="new"'
 has "picker panel" "$PICKER" 'id="picker"'
@@ -236,6 +354,8 @@ sed -i "s#~/.dtach/ttyd.sock#$OB/h/.dtach/t.sock#" "$OB/config.json"
 sleep 2
 CODE=$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$OB/h/.roost/r.sock" -H "Tailscale-User-Login: me@example.com" -H "X-Forwarded-Host: box.tail1.ts.net:8444" http://localhost/ 2>/dev/null)
 if [ "$CODE" = 200 ]; then pass "a server starts on it"; else fail "a server starts on it (got $CODE)"; fi
+OBPAGE=$(curl -s --unix-socket "$OB/h/.roost/r.sock" -H "Tailscale-User-Login: me@example.com" -H "X-Forwarded-Host: box.tail1.ts.net:8444" http://localhost/ 2>/dev/null)
+has "with no GitHub sources, the picker has no GitHub tab" "$OBPAGE" 'const GH_SOURCES = [];'
 for pid in $(pgrep -x -f "python3 server.py"); do
   [ "$(readlink "/proc/$pid/cwd")" = "$OB" ] && kill "$pid"
 done

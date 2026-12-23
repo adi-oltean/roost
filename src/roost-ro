@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Run a read-only script so that it is one.
+#
+# A script under tmp/ro is approved once, by name, and run from then on
+# without anyone looking -- on the strength of a folder called "read only".
+# Nothing checked that: roost-guard passes it by its path, and whatever the
+# script holds runs as you. This is the check. The script runs with every
+# filesystem mounted read-only, so a write fails in the kernel -- in the
+# repository, in $HOME, in /tmp -- whatever the script says and however it
+# was edited since it was approved.
+#
+#     roost-ro tmp/ro/check.sh [args]      .sh by bash, .py by python3, .js by node
+#     roost-ro --test                      a write is refused; a read is not
+#
+# Scratch space is a private, empty TMPDIR that vanishes with the script:
+# a heredoc, a sort or a tempfile needs one. Sockets still connect, so a
+# check can ask the live server or tmux what it sees.
+#
+# What this does not stop: anything that is not a write to a file. The
+# script can still POST to a socket, push with git, or signal a process. It
+# makes "read-only" true of the disk, not of the world.
+#
+# Without bubblewrap it refuses rather than running unprotected: a launcher
+# that silently does nothing is the folder name all over again.
+set -u
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  echo "roost-ro: bubblewrap (bwrap) is not installed; not running $* unprotected" >&2
+  exit 3
+fi
+
+sandbox() {
+  # /var/tmp because it exists everywhere and nothing reads it: a mount
+  # point cannot be made inside a root that is already read-only.
+  exec bwrap --ro-bind / / --dev /dev --proc /proc \
+       --tmpfs /var/tmp --setenv TMPDIR /var/tmp \
+       --die-with-parent -- "$@"
+}
+
+if [ "${1:-}" = "--test" ]; then
+  probe=$(mktemp -u "${TMPDIR:-/tmp}/roost-ro-probe.XXXXXX")
+  bad=0
+  say() { printf '  %-5s %s\n' "$1" "$2"; [ "$1" = ok ] || bad=1; }
+  ( sandbox sh -c ": > '$probe'" ) 2>/dev/null
+  [ ! -e "$probe" ] && say ok "a write outside is refused" || say FAIL "a write outside is refused"
+  ( sandbox sh -c ": > '$HOME/.roost-ro-probe'" ) 2>/dev/null
+  [ ! -e "$HOME/.roost-ro-probe" ] && say ok "and one in \$HOME" || say FAIL "and one in \$HOME"
+  [ "$( (sandbox sh -c 'head -c 2 "$0"' "$0") )" = "#!" ] && say ok "a read is not" || say FAIL "a read is not"
+  ( sandbox sh -c ': > "$TMPDIR/x" && [ -e "$TMPDIR/x" ]' ) && say ok "scratch is writable inside" \
+    || say FAIL "scratch is writable inside"
+  [ ! -e /var/tmp/x ] && say ok "and gone outside" || say FAIL "and gone outside"
+  # The control: the same write without the sandbox lands, so the first
+  # line above can fail.
+  sh -c ": > '$probe'"; [ -e "$probe" ] && say ok "(control) unprotected, the write lands" \
+    || say FAIL "(control) unprotected, the write lands"
+  rm -f "$probe"
+  exit $bad
+fi
+
+script="${1:-}"
+if [ -z "$script" ] || [ ! -f "$script" ]; then
+  echo "usage: roost-ro tmp/ro/<name>.sh [args]   (no such script: ${script:-none given})" >&2
+  exit 2
+fi
+shift
+case "$script" in
+  *.py) sandbox python3 -B "$script" "$@" ;;
+  *.js) sandbox node "$script" "$@" ;;
+  *)    sandbox bash "$script" "$@" ;;
+esac

@@ -185,6 +185,18 @@ for page in sorted({r["name"] for r in said} & set(pages)):
     for x in mixed:
         print("  note  @%s: arrived after text left in its composer: %s" % (page, x))
 
+# The picker's GitHub section, against the real gh: the stub in test.sh
+# says only that the parsing fits what the stub prints.
+if CFG.get("repo_sources"):
+    st, body = get("/api/remote?fresh=1")
+    rem = json.loads(body) if st == 200 else {}
+    repos = rem.get("repos") or []
+    check("the configured GitHub sources list without error", st == 200 and not rem.get("err"),
+          (st, rem.get("err")))
+    check("they list repositories (%d)" % len(repos), len(repos) > 0)
+    check("both public and private, told apart",
+          any(r["public"] for r in repos) and any(not r["public"] for r in repos))
+
 # The check above must be able to fail: a name that is no session.
 st, ask = get("/api/ask?name=nosuchsession")
 check("(control) a name that is no session is not reachable",

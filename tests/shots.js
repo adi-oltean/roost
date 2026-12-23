@@ -36,6 +36,8 @@ const BASE = process.env.BASE, DEMO = process.env.DEMO, OUT = process.env.OUT;
   await ph.goto(BASE + "/"); await ph.waitForTimeout(T(700));
   await ph.click("#new"); await ph.waitForTimeout(T(900));
   await ph.screenshot({ path: OUT + "/picker-phone.png" });
+  await ph.click("#ptgh"); await ph.waitForTimeout(T(900));
+  await ph.screenshot({ path: OUT + "/picker-phone-github.png" });
   await ph.close();
 
   // phone, where the hint drops out and only the two icons remain
@@ -58,6 +60,31 @@ const BASE = process.env.BASE, DEMO = process.env.DEMO, OUT = process.env.OUT;
     await s.screenshot({ path: OUT + "/" + file.replace(".png", "-cog.png"),
                          clip: { x: 0, y: 0, width: dev === "desktop" ? 1100 : 412, height: 140 } });
     await s.close();
+  }
+  // Notes on a document: a passage selected with the actions offered, then
+  // one note added and another being written. A sheet on a phone, a column
+  // on a desktop.
+  for (const [dev, file] of [["phone", "notes-doc-phone"], ["desktop", "notes-doc"]]) {
+    const n = await newPage(b, dev === "desktop" ? { viewport: { width: 1300, height: 700 } } : {}, dev);
+    await n.route("**/api/peers", (route) => route.fulfill({ status: 200, contentType: "application/json",
+      body: JSON.stringify([{ kind: "codex", name: "analysis", session: "", via: "dtach" }]) }));
+    await n.goto(BASE + "/file?path=" + encodeURIComponent(DEMO + "/t.md"));
+    await n.waitForTimeout(T(1200));
+    const pick = (i) => n.evaluate((i) => {
+      const el = document.querySelectorAll("main p, main li, main td")[i];
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    }, i);
+    await pick(0); await n.waitForTimeout(T(600));
+    await n.screenshot({ path: OUT + "/" + file + "-bar.png" });
+    await n.click('#cmtbar button[data-k="ask"]'); await n.waitForTimeout(T(300));
+    await n.fill("#cmttext", "is this still true after the last run?");
+    await n.click("#cmtadd"); await n.waitForTimeout(T(300));
+    await pick(1); await n.waitForTimeout(T(600));
+    await n.click('#cmtbar button[data-k="explain"]'); await n.waitForTimeout(T(400));
+    await n.screenshot({ path: OUT + "/" + file + ".png" });
+    await n.close();
   }
   // Prose and tables at each width, in the document viewer and the web view:
   // a table sits in the same column as the text around it.

@@ -381,6 +381,69 @@ def main():
         st, j = post("/api/slot/dump?from=%s&to=nosuch" % NAME)
         check("a forward to no session is refused, with the reason",
               st == 400 and "target" in j.get("error", ""), (st, j))
+
+        # --- Notes on a file. The viewer is told which session a note on
+        # the open document goes to, and sends through /api/say like the
+        # message box: this is that pair against a real server.
+        import re
+        from urllib.parse import quote
+        doc = W2 / "design.md"
+        doc.write_text("# Design\n\nThe orbit decays because of drag.\n")
+        dq = quote(str(doc))
+        d = get("/api/doc?path=" + dq)
+        check("a document in a session's folder is offered to that session",
+              d.get("session") == {"default": NAME2, "why": "its folder", "here": [NAME2]},
+              d.get("session"))
+        c = UnixHTTP("localhost")
+        c.request("GET", "/file?path=" + dq, headers={
+            "Tailscale-User-Login": "t@x", "X-Forwarded-Host": "box.tail1.ts.net:8444"})
+        page = c.getresponse().read().decode("utf-8", "replace")
+        mm = re.search(r"let SESSION = (\{.*?\});", page)
+        check("and the page it opens in is told the same",
+              bool(mm) and json.loads(mm.group(1)).get("default") == NAME2, mm and mm.group(1))
+        # roost-watch's line for a finished write, by the other session.
+        (H / ".roost").mkdir(exist_ok=True)
+        with (H / ".roost" / "events.jsonl").open("a") as fh:
+            fh.write(json.dumps({"at": time.time(), "event": "PostToolUse", "tool": "apply_patch",
+                                 "name": NAME, "cwd": str(S), "files": [str(doc)]}) + "\n")
+        d = get("/api/doc?path=" + dq)
+        check("written by another session, it is offered to the one that wrote it",
+              d.get("session") == {"default": NAME, "why": "wrote this file", "here": [NAME2]},
+              d.get("session"))
+        note = ("On %s:\n\nExplain this: \u201cThe orbit decays because of drag.\u201d\n   at 500 km?" % doc)
+        mark2 = len(LOG2.read_bytes()) if LOG2.exists() else 0
+        st, j = post("/api/say?name=" + NAME2, json.dumps({"text": note}).encode())
+        time.sleep(2.5)
+        typed = (LOG2.read_bytes() if LOG2.exists() else b"")[mark2:]
+        check("a note on it reaches the session picked, as one paste and one Enter",
+              st == 200 and typed == b"\x1b[200~" + note.replace("\n", "\r").encode() + b"\x1b[201~\r",
+              (st, j, typed[:160]))
+        said2 = get("/api/said?name=" + NAME2).get("said", [])
+        check("and is kept as a message of yours to that session",
+              said2[-1:] and said2[-1].get("text") == note, said2[-1:])
+
+        # --- A codex split screen. "<name>-side" is the side chat's page,
+        # on the same terminal; a message from it is typed only when the
+        # side's panel is known to have the keyboard.
+        c = UnixHTTP("localhost")
+        c.request("GET", "/t?name=%s-side" % NAME2, headers={
+            "Tailscale-User-Login": "t@x", "X-Forwarded-Host": "box.tail1.ts.net:8444"})
+        r = c.getresponse()
+        page = r.read().decode("utf-8", "replace")
+        check("a session's -side page is a page of that session: its terminal, its name with -side",
+              r.status == 200 and ('const VIEW = "%s-side", SIDE = 1;' % NAME2) in page
+              and ('term/?arg=%s"' % NAME2) in page and ("@%s-side" % NAME2) in page
+              and ('href="t?name=%s">main</a>' % NAME2) in page, r.status)
+        check("with no side chat yet, it shows no conversation rather than the main one",
+              "let FILE = \"\";" in page and get("/api/transcript?name=%s-side" % NAME2).get("file") == "")
+        mark2 = len(LOG2.read_bytes()) if LOG2.exists() else 0
+        st, j = post("/api/say?name=%s&side=1" % NAME2, json.dumps({"text": "for the side chat"}).encode())
+        time.sleep(1.0)
+        typed = (LOG2.read_bytes() if LOG2.exists() else b"")[mark2:]
+        check("a message from the side's page, with no status line seen, is refused and types nothing",
+              st == 409 and "cannot tell which panel" in j.get("error", "") and typed == b"", (st, j, typed[:60]))
+        a = get("/api/ask?name=" + NAME2)
+        check("the page is told which panel has the keyboard (here: not known)", a.get("panel") == "", a)
     finally:
         srv.send_signal(signal.SIGTERM)
         srv.wait(timeout=5)

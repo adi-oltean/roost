@@ -172,11 +172,31 @@ INTERPRETERS = re.compile(r"(.*/)?(bash|sh|node|python(\d+(\.\d+)*)?)")
 PLAIN_ALLOWED = {"git", "gh"}
 
 
+RO_PATH = re.compile(r"(^|/)tmp/ro/[^/]")
+LAUNCHER = re.compile(r"(.*/)?roost-ro")
+RO_LAUNCHER = str(Path(__file__).resolve().parent / "roost-ro")
+
+
+def script_of(w):
+    """The script a sanctioned call runs, or ""."""
+    if not w:
+        return ""
+    if SCRIPT_PATH.search(w[0]):
+        return w[0]
+    # The first word that is not an option: what follows it is the script's
+    # own, and a tmp/rw script handed a tmp/ro path is still a tmp/rw script.
+    return next((a for a in w[1:] if not a.startswith("-")), "")
+
+
 def script_call(w):
     """A script under tmp/ro, tmp/ra, tmp/rw or tmp/danger, run directly or
-    through bash, sh, node or a python (options before the script allowed)."""
+    through bash, sh, node or a python (options before the script allowed)
+    -- or a tmp/ro one through roost-ro, which mounts everything read-only
+    around it."""
     if not w:
         return False
+    if LAUNCHER.fullmatch(w[0]):
+        return len(w) > 1 and bool(RO_PATH.search(w[1]))
     if SCRIPT_PATH.search(w[0]):
         return True
     if not INTERPRETERS.fullmatch(w[0]):
@@ -207,6 +227,19 @@ def judge(cmd, policy):
     # further: the whole point of the rules is to arrive here. Only on its
     # own: `bash tmp/ro/x.sh && rm -rf …` went straight through this.
     if script_call(w) and not ops:
+        # "Read-only" was the folder's name and nothing else: the script ran
+        # as its owner, unasked, whatever it had been edited to do. Where the
+        # policy says so, a tmp/ro script runs only through roost-ro, which
+        # makes the name true of the disk.
+        if policy.get("ro_sandbox") and not LAUNCHER.fullmatch(w[0]) \
+           and RO_PATH.search(script_of(w)):
+            return (DENY, "ro-sandbox",
+                    "A script under tmp/ro runs through the read-only launcher "
+                    "here: `%s %s` -- the same script, with every filesystem "
+                    "mounted read-only, so it cannot write. If it has to write "
+                    "(a screenshot, a log), it is not read-only: move it to "
+                    "tmp/ra or tmp/rw and run it with bash."
+                    % (RO_LAUNCHER, script_of(w)))
         return ALLOW, "", ""
 
     if on("destructive"):
@@ -396,7 +429,8 @@ def decide(cmd, session, policy):
     wants the old escalation sets "escalate_after" in its policy."""
     decision, rule, reason = judge(cmd, policy)
     if decision == DENY:
-        reason += NOTE
+        if rule != "ro-sandbox":            # that one says its own command
+            reason += NOTE
         seen = recent_denials(session, rule, policy)
         after = policy.get("escalate_after")
         if isinstance(after, int) and after > 0 and seen >= after:
@@ -500,15 +534,39 @@ CASES = [
 ]
 
 
+# With "ro_sandbox" in the policy: a tmp/ro script only through roost-ro.
+RO_CASES = [
+    ("bash tmp/ro/check.sh", DENY, "a read-only script run bare"),
+    ("python3 -B tmp/ro/check.py arg", DENY, "and through a python"),
+    ("tmp/ro/check.sh", DENY, "and directly"),
+    ("bash -lc 'bash tmp/ro/check.sh'", DENY, "and inside a wrapper"),
+    ("src/roost-ro tmp/ro/check.sh arg", ALLOW, "through the launcher"),
+    ("/home/u/roost/src/roost-ro tmp/ro/check.py", ALLOW, "the launcher by absolute path"),
+    ("src/roost-ro tmp/rw/fix.sh", DENY, "the launcher is for tmp/ro only"),
+    ("src/roost-ro tmp/ro/check.sh && rm -rf build", DENY, "nothing chained on"),
+    ("bash tmp/rw/fix.sh", ALLOW, "a writing script is not its business"),
+    ("bash tmp/ra/add-run.sh", ALLOW, "nor an appending one"),
+    ("bash tmp/rw/fix.sh tmp/ro/list.txt", ALLOW, "nor one handed a tmp/ro path"),
+]
+
+
 def selftest(policy):
     bad = 0
-    for cmd, want, note in CASES:
-        got, rule, _ = judge(unwrap(cmd), policy)
-        ok = got == want
-        bad += not ok
-        print("  %-5s %-6s %-11s %s" % ("ok" if ok else "FAIL", got, rule or "-",
-                                        note if ok else "%s  <%s>" % (note, cmd)))
-    print("  %d case%s, %d failed" % (len(CASES), "" if len(CASES) == 1 else "s", bad))
+    # The cases are the rules', not this machine's: a policy that turns one
+    # off, or the sandbox on, must not change what they say.
+    plain = dict(policy, off=[], ro_sandbox=False)
+    strict = dict(plain, ro_sandbox=True)
+    for pol, cases in ((plain, CASES), (strict, RO_CASES),
+                       (plain, [("src/roost-ro tmp/ro/check.sh", ALLOW,
+                                 "the launcher, where the policy does not ask for it")])):
+        for cmd, want, note in cases:
+            got, rule, _ = judge(unwrap(cmd), pol)
+            ok = got == want
+            bad += not ok
+            print("  %-5s %-6s %-11s %s" % ("ok" if ok else "FAIL", got, rule or "-",
+                                            note if ok else "%s  <%s>" % (note, cmd)))
+    n = len(CASES) + len(RO_CASES) + 1
+    print("  %d cases, %d failed" % (n, bad))
     return 1 if bad else 0
 
 

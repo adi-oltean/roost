@@ -138,6 +138,26 @@ prompt after three, which put the person back in the loop the guard exists
 to keep them out of; `"escalate_after": 3` in `~/.roost/guard.json` brings
 that back for a machine that wants it.)
 
+**Read-only, enforced.** A script under `tmp/ro` is the one kind that is
+approved once and run from then on unseen, and "read-only" was only its
+folder's name: the guard passed it by its path, whatever it held.
+`src/roost-ro tmp/ro/<name>.sh` runs it under bubblewrap with every
+filesystem mounted read-only -- the repository, `$HOME`, `/tmp` -- and a
+private, empty `TMPDIR` for scratch, so a write fails in the kernel however
+the script was edited after it was approved. With `"ro_sandbox": true` in the
+policy (this repository's `.roost-guard.json` has it) the guard refuses a
+`tmp/ro` script run any other way and says the command to use; the allow
+rule to give an agent is then `Bash(src/roost-ro tmp/ro/*)`, not
+`bash tmp/ro/*.sh`. A script that has to write -- a screenshot, a log --
+belongs in `tmp/ra` or `tmp/rw`. It needs `bwrap` and refuses to run
+without it. What it does not stop is anything that is not a write to a file:
+the script can still POST to a socket, push, or signal a process.
+`src/roost-ro --test` checks the mount holds here. One thing a script
+loses inside it: bubblewrap runs it in a user namespace of its own, where
+another process's `/proc/<pid>/cwd` and `environ` cannot be read, so a check
+that asks where a process runs or what it was started with sees nothing --
+`pgrep` and `pstree` still work. Such a check goes in `tmp/ra`.
+
 How long sessions spent waiting on you -- any question, permission or
 approval -- is measured by the server and shown in the dashboard header
 ("waited on you, 24h: …", by session on a tap); every wait is a line in

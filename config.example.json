@@ -30,6 +30,9 @@
     "myrepo": "https://github.com/your-org/myrepo.git"
   },
 
+  "_repo_sources": "Optional. GitHub organizations and users whose repositories the new-session picker offers to clone into src_dir, listed through gh (which must be logged in). Public ones are marked. For example [{\"org\": \"your-org\"}, {\"user\": \"your-login\"}].",
+  "repo_sources": [],
+
   "_file_roots": "Optional. What the file viewer may serve, on top of each session's own folder. Default: src_dir and /tmp. $HOME and ~/.roost/pasted are always added.",
   "file_roots": ["~/src", "/tmp"],
 

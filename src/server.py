@@ -706,6 +706,22 @@ def _offset_at(fh, size, t):
 
 
 def user_turns(path, since):
+    """The messages a person sent that a conversation recorded at or after
+    `since`, oldest first -- the conversation, not the one file.
+
+    codex forks a thread into a new rollout (a side chat, a turn retried
+    after a safety check), and a message is recorded in whichever thread was
+    in front when it arrived. Asked of the newest file alone, three messages
+    answered in a /btw side chat and a "go" taken by an earlier fork were all
+    reported as never received."""
+    out = []
+    for f in codex_threads(path, since):
+        out += _user_turns_one(f, since)
+    out.sort(key=lambda u: u["t"])
+    return out[-200:]
+
+
+def _user_turns_one(path, since):
     """[{t, text}]: the messages a person sent that a transcript recorded at
     or after `since` (epoch seconds), oldest first.
 
@@ -1214,6 +1230,111 @@ def end_session(name):
     return True, "ended; its definition is kept in ~/.roost/ended"
 
 
+def _renamed_state(old, new):
+    """What roost keeps under a session's page name, moved to its new one:
+    the terminal's saved output, forwards held for or from it, a draft
+    waiting in its message box. Best effort -- none of it is the session."""
+    with _REPLAY_LOCK:
+        if old in _REPLAY:
+            _REPLAY[new] = _REPLAY.pop(old)
+    try:
+        src = REPLAY_DIR / (old + ".bin")
+        if src.exists():
+            os.replace(src, REPLAY_DIR / (new + ".bin"))
+    except OSError:
+        pass
+    for d in (SCREEN_SAYS, TERM_READER, PRESSED):
+        d.pop(old, None)
+    sw = lambda x: new if x == old else x
+    with _SLOTS_LOCK:
+        d = _slots_read()
+        for x in d["slots"]:
+            x["from"], x["to"] = sw(x["from"]), sw(x["to"])
+        for x in d.get("defs") or []:
+            if isinstance(x, dict):
+                x["owner"], x["to"] = sw(x.get("owner")), sw(x.get("to"))
+        d["auto"] = {">".join(sw(p) for p in k.split(">")): v for k, v in d["auto"].items()}
+        if isinstance(d.get("reply"), dict):
+            d["reply"] = {sw(k): (dict(v, to=sw(v.get("to"))) if isinstance(v, dict) else sw(v))
+                          for k, v in d["reply"].items()}
+        if SLOTS_FILE.exists():
+            _slots_write(d)
+    with _DRAFTS_LOCK:
+        dr = _drafts_read()
+        if old in dr:
+            dr[new] = dr.pop(old)
+            _drafts_write(dr)
+
+
+def rename_session(name, to, dry=False):
+    """(new card name, error). A card under another name: the same folder,
+    the same conversation, the same place on the dashboard. With dry, only
+    whether the name could be taken, running or not -- asked before a
+    session is stopped for it, so a name that cannot be used stops nothing.
+
+    A fork is named by rule -- a Claude Code session beside the codex one
+    called zeta-cx came out as zeta-cxcc -- and the rule cannot know what the
+    name should have been. Only a stopped session: a running one was started
+    under its old name, which is in its environment and on its socket, and
+    renaming around it would leave a card that is half one thing. Start
+    brings it back, under the new name, on the conversation it had."""
+    to = (to or "").strip()
+    if not to or len(to) > 40 or not all(c.isalnum() or c in "-_" for c in to):
+        return "", "a name may hold letters, digits, - and _ only"
+    term = name.startswith("term:")
+    old = name[len("term:"):] if term else name
+    home = Path.home() / ".dtach"
+    if term:
+        if not old or not all(c.isalnum() or c in "-_" for c in old) \
+           or not (home / (old + ".cmd")).exists():
+            return "", "unknown session"
+        oldcmd, newcmd, oldpage, newpage = home / (old + ".cmd"), home / (to + ".cmd"), old, to
+        up = (home / old).exists() or bool(dtach_tree(home / old)[0])
+    else:
+        if name not in FOLDERS:
+            return "", "unknown session"
+        oldcmd, newcmd, oldpage, newpage = dtach_cmd_path(old), dtach_cmd_path(to), old + SUFFIX, to + SUFFIX
+        up = bool(is_dtach(old)) or state_of(old) != "dead"
+    if to == old:
+        return "", "that is its name already"
+    bare = {n[len("term:"):] if n.startswith("term:") else n for n in card_names()}
+    if to in bare or any((home / (x + ".cmd")).exists() for x in {to, newpage}):
+        return "", "there is already a card called %s" % to
+    new_key = ("term:" + to) if term else to
+    if dry:
+        return new_key, ""
+    if up:
+        return "", ("@%s is running: stop it first, then rename -- start brings "
+                    "it back on the same conversation" % oldpage)
+    with _CFG_LOCK:
+        cfg = json.loads(CONFIG.read_text())
+        if not term:
+            folders = cfg.get("folders") or []
+            for i, e in enumerate(folders):
+                rel = (e["path"] if isinstance(e, dict) else str(e)).strip("/")
+                if (e["name"] if isinstance(e, dict) else Path(rel).name) == old:
+                    folders[i] = rel if Path(rel).name == to else {"path": rel, "name": to}
+            cfg["folders"] = folders
+        for k in ("card_order", "favorites"):
+            if cfg.get(k):
+                cfg[k] = [new_key if n == name else n for n in cfg[k]]
+        # The definition under the new name first, with the name it exports
+        # changed: that name is what ties the session's events to its card.
+        try:
+            if oldcmd.exists():
+                txt = _re.sub(r"(ROOST_NAME=)%s(?![A-Za-z0-9_-])" % _re.escape(oldpage),
+                              lambda m: m.group(1) + newpage, oldcmd.read_text())
+                write_private(newcmd, txt)
+                oldcmd.unlink()
+        except OSError:
+            return "", "could not move its definition"
+        write_private(CONFIG, json.dumps(cfg, indent=2) + "\n")
+        FOLDERS.clear()
+        FOLDERS.update(_folders(cfg.get("folders") or []))
+    _renamed_state(oldpage, newpage)
+    return new_key, ""
+
+
 def fork_session(name, agent):
     """(new card name, error). Another session in the same folder as this
     one, beside it on its row: a Claude Code fork of beta is betacc (shown
@@ -1359,6 +1480,9 @@ def repo_tree(limit=400, depth=5, budget=8000):
     nodes[str(root)]["name"] = root.name
     for r in sorted(found, key=lambda x: str(x).lower()):
         node(r)["repo"] = True
+        gh = _origin_of(r)
+        if gh:
+            node(r)["gh"] = gh
 
     def tidy(n):
         n["kids"].sort(key=lambda k: (not k["repo"], k["name"].lower()))
@@ -1368,6 +1492,152 @@ def repo_tree(limit=400, depth=5, budget=8000):
 
     return {"root": str(root), "nodes": tidy(nodes[str(root)])["kids"],
             "repos": len(found), "cut": cut}
+
+
+def _origin_of(d):
+    """owner/name of a checkout's GitHub origin, lower-cased, or "".
+
+    Read from .git/config as text rather than asked of git: this runs for
+    every repository in the tree while the picker opens, and reading a file
+    executes nothing a repository could have configured. It is how the
+    picker knows a GitHub repository is already on disk, under whatever
+    folder name it was cloned to."""
+    try:
+        txt = (d / ".git" / "config").read_text(errors="replace")[:65536]
+    except OSError:
+        return ""
+    m = _re.search(r'\[remote "origin"\][^\[]*?^\s*url\s*=\s*(\S+)', txt, _re.M)
+    if not m:
+        return ""
+    m = _re.search(r"github\.com[:/]+([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/*$",
+                   m.group(1))
+    return ("%s/%s" % m.groups()).lower() if m else ""
+
+
+# GitHub repositories the picker offers to clone: config.json's
+# repo_sources, each {"org": "<org>"} or {"user": "<login>"}. Listed through
+# gh, which is already how git authenticates to GitHub here, so roost holds
+# no token of its own. Cached: a listing is several paged API calls, and the
+# picker opens far more often than repositories are made.
+REPO_SOURCES = [s for s in (CFG.get("repo_sources") or []) if isinstance(s, dict)]
+REMOTE_TTL_S = 600
+_REMOTE = {"t": 0.0, "repos": None, "err": ""}
+_REMOTE_LOCK = _thr.Lock()
+
+
+def _gh_lines(path, timeout=45):
+    """One JSON object per repository at an API path, or raise RuntimeError."""
+    jq = (".[] | {full: .full_name, vis: .visibility, desc: (.description // \"\"),"
+          " pushed: (.pushed_at // \"\"), archived: .archived} | @json")
+    try:
+        p = subprocess.run(["gh", "api", "--paginate", path, "--jq", jq],
+                           cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise RuntimeError("gh is not installed")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("gh took too long")
+    if p.returncode != 0:
+        why = (p.stderr.strip().splitlines() or ["gh failed"])[-1]
+        raise RuntimeError(why[:200])
+    out = []
+    for line in p.stdout.splitlines():
+        r = _jobj(line)
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+_OWNER_RE = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}"
+_FULL_RE = r"(%s)/([A-Za-z0-9._-]{1,100})" % _OWNER_RE
+
+
+def remote_repos(fresh=False):
+    """{"repos": [...], "err": "", "sources": [...]}: every repository the
+    configured sources hold, newest push first within each source.
+
+    A user's own private repositories are only listed by user/repos (the
+    authenticated view); users/<login>/repos shows anyone's public ones. Both
+    are asked for and merged, so a source naming someone else still lists
+    what can be seen of theirs."""
+    names = [s.get("org") or s.get("user") or "" for s in REPO_SOURCES]
+    with _REMOTE_LOCK:
+        if not fresh and _REMOTE["repos"] is not None \
+                and time.time() - _REMOTE["t"] < REMOTE_TTL_S:
+            return {"repos": _REMOTE["repos"], "err": _REMOTE["err"], "sources": names}
+        repos, errs, seen = [], [], set()
+        for s in REPO_SOURCES:
+            org, user = s.get("org"), s.get("user")
+            who = org or user
+            if not isinstance(who, str) or not _re.fullmatch(_OWNER_RE, who):
+                errs.append("repo_sources: %r is not a GitHub name" % (who,))
+                continue
+            paths = (["orgs/%s/repos?per_page=100" % who] if org else
+                     ["user/repos?affiliation=owner&per_page=100",
+                      "users/%s/repos?type=owner&per_page=100" % who])
+            got = []
+            for path in paths:
+                try:
+                    got += _gh_lines(path)
+                except RuntimeError as e:
+                    errs.append("%s: %s" % (who, e))
+            mine = []
+            for r in got:
+                full = r.get("full") if isinstance(r.get("full"), str) else ""
+                m = _re.fullmatch(_FULL_RE, full)
+                if not m or m.group(1).lower() != who.lower() or full.lower() in seen:
+                    continue
+                seen.add(full.lower())
+                mine.append({"full": full, "name": m.group(2),
+                             "public": r.get("vis") == "public",
+                             "desc": str(r.get("desc") or "")[:200],
+                             "pushed": str(r.get("pushed") or ""),
+                             "archived": bool(r.get("archived"))})
+            mine.sort(key=lambda r: r["pushed"], reverse=True)
+            repos += mine
+        _REMOTE.update(t=time.time(), repos=repos, err="; ".join(errs))
+        return {"repos": repos, "err": _REMOTE["err"], "sources": names}
+
+
+def clone_repo(full, name, agent):
+    """Clone a listed GitHub repository into src_dir. Returns (path, error).
+
+    Only a repository the configured sources list may be cloned -- the
+    request names one, it does not supply a URL -- and every check
+    add_session would make on the card is made first, so a refused card
+    never leaves a clone behind. A fresh clone carries no configuration of
+    the repository's own (hooks are never fetched), so git runs here with
+    the person's own settings, which is where its GitHub credentials are."""
+    by = {r["full"].lower(): r for r in (remote_repos()["repos"] or [])}
+    r = by.get((full or "").lower())
+    if not r:
+        return "", "%s is not among the configured repositories" % full
+    name = (name or r["name"].replace(".", "-")).strip()
+    if not name or not all(c.isalnum() or c in "-_" for c in name):
+        return "", "a name may hold letters, digits, - and _ only"
+    if name in card_names():
+        return "", "there is already a card called %s" % name
+    if (Path.home() / ".dtach" / (name + ".cmd")).exists():
+        return "", "there is already a terminal called %s" % name
+    if agent not in ("claude", "codex"):
+        return "", "unknown agent"
+    d = SRC / r["name"]
+    if d.exists():
+        return "", "%s already exists -- choose it in the tree" % d
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    try:
+        p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "clone", "-q",
+                            "--", "https://github.com/%s.git" % r["full"], str(d)],
+                           cwd=str(SRC), env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return "", "the clone took over ten minutes; it may be left half-done in %s" % d
+    except OSError as e:
+        return "", "could not run git: %s" % e
+    if p.returncode != 0:
+        why = (p.stderr.strip().splitlines() or ["git clone failed"])[-1]
+        return "", "clone failed: %s" % why[:200]
+    return str(d), ""
 
 
 # Where a new repository's CLAUDE.md comes from, when asked for one.
@@ -1544,6 +1814,220 @@ def reorder(names):
     FOLDERS.clear()
     FOLDERS.update(fresh)   # dicts keep insertion order, which is button order
     return True, "order saved"
+
+
+# ---------------------------------------------------------------- management
+# The cog on the dashboard: which version of each agent is installed, which
+# sessions are still running an older one, and a restart for them all.
+#
+# An update replaces the program on disk and changes nothing that is
+# running: twenty sessions stayed on the version they were started with,
+# and bringing them up was a script written for the day. What that script
+# learned is kept here as rules. Only an idle session is restarted. Each
+# comes back on the conversation it is in: a Claude card defined as
+# `claude --continue` would take whichever conversation is newest for its
+# folder -- for several cards that was another card's -- so its definition
+# is pinned to its own first; a card that is itself sitting in another
+# card's conversation is left for a person. A codex terminal is pinned to
+# the thread it is on, since a bare `codex` begins a new one.
+
+_VERS = {}                         # agent -> (when asked, version, when installed)
+_AGENT_ENV = lambda: {k: v for k, v in os.environ.items()
+                      if not k.startswith("CLAUDE") and k not in ("TMUX", "TMUX_PANE")}
+
+
+def installed_agent(agent):
+    """(version, when it was put on disk) for "claude" or "codex", asked of
+    a login shell -- the one a session is started in -- and kept a minute."""
+    hit = _VERS.get(agent)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1], hit[2]
+    ver, at = "", 0.0
+    if agent in ("claude", "codex"):
+        try:
+            p = subprocess.run(["bash", "-lc", "command -v %s; %s --version" % (agent, agent)],
+                               capture_output=True, text=True, timeout=20,
+                               stdin=subprocess.DEVNULL, env=_AGENT_ENV())
+            lines = p.stdout.strip().splitlines()
+            m = _re.search(r"\d+\.\d+\.\d+[\w.+-]*", " ".join(lines[1:]))
+            ver = m.group(0) if m else ""
+            if lines and lines[0].startswith("/"):
+                at = os.stat(os.path.realpath(lines[0])).st_mtime
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _VERS[agent] = (time.time(), ver, at)
+    return ver, at
+
+
+def _agent_proc(sock, comm):
+    """(pid, when it started) of the agent running under a dtach socket."""
+    _, kids = dtach_tree(sock)
+    for pid in kids:
+        try:
+            if Path("/proc/%d/comm" % pid).read_text().strip() == comm:
+                return pid, os.stat("/proc/%d" % pid).st_mtime
+        except OSError:
+            continue
+    return 0, 0.0
+
+
+def claude_proc(name):
+    """The record Claude Code keeps for the process under this card: its
+    version, its conversation, what it is doing. By process, not by folder
+    -- two cards in one folder are two processes."""
+    pid, started = _agent_proc(dtach_sock(name), "claude")
+    if not pid:
+        return {}
+    rec = session_record(SESS_DIR / ("%d.json" % pid)) or {}
+    return dict(rec, pid=pid, started=started)
+
+
+def _conversation_home(name, sid):
+    """Was conversation sid begun in this card's folder? Claude Code files a
+    conversation under its folder's path, the slashes turned to dashes."""
+    f = claude_path(sid)
+    return bool(f) and f.parent.name == _re.sub(r"[/.]", "-", os.path.realpath(str(FOLDERS[name])))
+
+
+def manage_state():
+    """What the cog shows: for each agent the installed version and every
+    session of it -- running or not, and whether it is behind."""
+    cver, cat = installed_agent("claude")
+    xver, xat = installed_agent("codex")
+    claude = []
+    for n in FOLDERS:
+        rec = claude_proc(n)
+        v = rec.get("version", "") if isinstance(rec.get("version", ""), str) else ""
+        claude.append({"name": n, "label": n + SUFFIX, "running": bool(rec),
+                       "version": v, "doing": rec.get("status", "") if rec else "",
+                       # Its own record says which version it runs; without
+                       # one, a process older than the program on disk.
+                       "behind": bool(rec) and ((v != cver) if (v and cver)
+                                                else rec.get("started", 0) < cat)})
+    codex = []
+    for e in term_entries():
+        t = e["name"][len("term:"):]
+        pid, started = _agent_proc(Path.home() / ".dtach" / t, "codex")
+        # codex records its version per thread, and a resumed thread keeps
+        # the one it began with: the process's age against the program's is
+        # what says whether a restart would change anything.
+        codex.append({"name": e["name"], "label": t, "running": bool(pid), "version": "",
+                      "doing": "", "behind": bool(pid) and bool(xat) and started < xat})
+    with _JOB_LOCK:
+        job = dict(_JOB, rows=list(_JOB["rows"]))
+    return {"claude": {"installed": cver, "sessions": claude},
+            "codex": {"installed": xver, "sessions": codex}, "job": job}
+
+
+_JOB = {"agent": "", "scope": "", "running": False, "rows": [], "at": 0}
+_JOB_LOCK = _thr.Lock()
+
+
+def manage_restart(agent, scope):
+    """(ok, message). Start restarting every session of an agent -- those
+    behind the installed version, or all -- one after another, in the
+    background: it takes seconds each, and the page asks how it is going."""
+    if agent not in ("claude", "codex") or scope not in ("behind", "all"):
+        return False, "which agent, and which sessions?"
+    with _JOB_LOCK:
+        if _JOB["running"]:
+            return False, "a restart is already under way"
+        _JOB.update(agent=agent, scope=scope, running=True, rows=[], at=time.time())
+    _thr.Thread(target=_manage_run, args=(agent, scope), daemon=True).start()
+    return True, "started"
+
+
+def _manage_run(agent, scope):
+    try:
+        _VERS.pop(agent, None)                     # the version as it is now
+        ver, at = installed_agent(agent)
+        if agent == "claude":
+            recs = {n: claude_proc(n) for n in FOLDERS}
+            todo = [(n + SUFFIX, lambda n=n: _restart_claude_card(n, ver, at, scope, recs)) for n in recs]
+        else:
+            todo = [(e["name"][len("term:"):],
+                     lambda t=e["name"][len("term:"):]: _restart_codex_term(t, at, scope))
+                    for e in term_entries()]
+        for label, run in todo:
+            try:
+                said = run()
+            except Exception as e:                 # one card's trouble is that card's
+                said = "failed: %s" % type(e).__name__
+            with _JOB_LOCK:
+                _JOB["rows"].append({"name": label, "result": said})
+    finally:
+        with _JOB_LOCK:
+            _JOB["running"] = False
+        status_stale()
+
+
+def _restart_claude_card(name, ver, at, scope, recs):
+    """One Claude card, by the rules above. Says what it did, or why not."""
+    rec = recs.get(name) or {}
+    if not rec:
+        return "skipped: not running"
+    v, sid, doing = rec.get("version", ""), rec.get("sessionId", ""), rec.get("status", "")
+    behind = (v != ver) if (v and ver) else rec.get("started", 0) < at
+    if scope == "behind" and not behind:
+        return "skipped: already on %s" % (ver or "the installed version")
+    if doing == "waiting":
+        return "skipped: it is waiting on a question"
+    if doing != "idle":
+        return "skipped: it is working" if doing else "skipped: what it is doing is not known"
+    cmd = _read_small(dtach_cmd_path(name))
+    if not _re.search(r"--(?:resume|session-id)\s+[0-9a-f-]{36}", cmd):
+        if not sid or not claude_path(sid):
+            return "skipped: its conversation is not known"
+        others = [o + SUFFIX for o, r in recs.items() if o != name and r.get("sessionId") == sid]
+        if others and not _conversation_home(name, sid):
+            return "skipped: it is in @%s's conversation, not one of its own" % others[0]
+        write_private(dtach_cmd_path(name), claude_dtach_cmd(name, claude_launch(sid)))
+    said = restart(name)
+    if "restarted" not in said:
+        if "waiting" in said or "still running" in said:
+            return "not restarted: " + said
+        # It exited and something is still up under its socket -- the old
+        # definition's fallback, a second Claude Code on a new conversation.
+        # Down, then up from the definition as it now is.
+        stop_session(name)
+        start_dtach(name)
+    for _ in range(30):
+        time.sleep(1)
+        now = claude_proc(name)
+        if now.get("pid") and now.get("pid") != rec.get("pid") and now.get("version"):
+            same = now.get("sessionId") == sid or not sid
+            return "restarted, now on %s%s" % (now["version"], "" if same else " -- on another conversation: look at it")
+    return "restarted; it has not said which version it is on yet"
+
+
+def _restart_codex_term(t, at, scope):
+    """One codex terminal: pinned to the thread it is on, stopped, started."""
+    d = Path.home() / ".dtach"
+    sock, cmdf = d / t, d / (t + ".cmd")
+    cmd = _read_small(cmdf).strip()
+    pid, started = _agent_proc(sock, "codex")
+    if not pid:
+        return "skipped: not running"
+    if scope == "behind" and not (at and started < at):
+        return "skipped: started since the installed version was put in place"
+    if say_waiting("codex", t):
+        return "skipped: it is waiting on a question"
+    if not codex_quiet_for(cmd):
+        return "skipped: it is working"
+    ref = view_transcript(t)
+    f = _codex_path(ref.split("file=", 1)[1]) if "file=rollout-" in ref else None
+    tid = _codex_meta(f).get("id", "") if f else ""
+    if not tid:
+        return "skipped: its conversation is not known, and a restart would begin a new one"
+    new, n = _re.subn(r"(&&\s*codex)(\s+resume\s+\S+)?\s*$", lambda m: m.group(1) + " resume " + tid, cmd)
+    if n != 1:
+        return "skipped: its definition is not one roost wrote"
+    if new != cmd:
+        write_private(cmdf, new)
+    if not stop_dtach(sock):
+        return "could not stop it"
+    time.sleep(0.5)
+    return "restarted, resuming its conversation" if start_terminal(t) else "stopped, but could not start it"
 
 
 # ---------------------------------------------------------------- log viewer
@@ -1728,6 +2212,229 @@ def _codex_path(name):
     for f in CODEX_DIR.rglob(name):
         return f
     return None
+
+
+# codex forks a thread. A side chat (/btw), and every turn a safety check
+# stops and retries reworded, starts a new thread: a new id, a new rollout
+# holding only its own records, and a header naming the thread it came from.
+# The terminal goes on showing one conversation; read file by file it is a
+# few kilobytes that begin with a prompt nobody typed. So a rollout is read
+# with its ancestors -- see rollout_conv -- and what its header says of the
+# thread is kept here, once per file: that first line carries codex's whole
+# instructions, hundreds of KB of JSON.
+_CODEX_META = {}                  # (path, inode) -> the header's thread fields
+_CODEX_BY_ID = {}                 # thread id -> its rollout
+_CODEX_MISS = {}                  # thread id -> when no rollout was found for it
+SIDE_CHAT = "tui_side_chat"
+_THREAD_ID = _re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _codex_meta(f):
+    """{"id", "forked_from_id", "thread_source", "timestamp"} as far as the
+    rollout's header gives them; {} for one with no header to read."""
+    try:
+        st = f.stat()
+    except OSError:
+        return {}
+    key = (str(f), st.st_ino)
+    if key in _CODEX_META:
+        return _CODEX_META[key]
+    meta = {}
+    try:
+        with open(f, "r", errors="replace") as fh:
+            for _ in range(5):          # session_meta is at the top
+                line = fh.readline()
+                if not line:
+                    break
+                o = _jobj(line)
+                if o and o.get("type") == "session_meta":
+                    pl = o.get("payload")
+                    pl = pl if isinstance(pl, dict) else {}
+                    meta = {k: pl[k] for k in ("id", "forked_from_id", "thread_source", "timestamp")
+                            if isinstance(pl.get(k), str)}
+                    break
+    except OSError:
+        return {}                       # not remembered: try again next time
+    _CODEX_META[key] = meta
+    return meta
+
+
+def _codex_by_id(tid):
+    """The rollout of a thread id, or None. The id is the end of its name."""
+    if not isinstance(tid, str) or not _THREAD_ID.fullmatch(tid):
+        return None
+    p = _CODEX_BY_ID.get(tid)
+    if p is not None and p.exists():
+        return p
+    # Asked for every session's id, Claude's included, on every page: an id
+    # with no rollout is not looked for again at once. Only for a while --
+    # codex makes the file on a thread's first message, not at its start.
+    if time.time() - _CODEX_MISS.get(tid, 0) < 20:
+        return None
+    try:
+        for f in CODEX_DIR.rglob("rollout-*-%s.jsonl" % tid):
+            _CODEX_BY_ID[tid] = f
+            return f
+    except OSError:
+        pass
+    if len(_CODEX_MISS) > 2000:
+        _CODEX_MISS.clear()
+    _CODEX_MISS[tid] = time.time()
+    return None
+
+
+def codex_parent(path):
+    """The rollout this one was forked from, or None."""
+    try:
+        if CODEX_DIR not in path.parents:
+            return None
+    except AttributeError:
+        return None
+    parent = _codex_by_id(_codex_meta(path).get("forked_from_id") or "")
+    return parent if parent is not None and parent != path else None
+
+
+def codex_chain(path):
+    """[the first thread, ..., path]: a rollout and what it was forked from."""
+    chain = [path]
+    for _ in range(60):                 # bounded: a header can name anything
+        parent = codex_parent(chain[0])
+        if parent is None or parent in chain:
+            break
+        chain.insert(0, parent)
+    return chain
+
+
+def is_side_chat(tid):
+    """A /btw thread: beside the conversation, not the conversation."""
+    f = _codex_by_id(tid)
+    return bool(f) and _codex_meta(f).get("thread_source") == SIDE_CHAT
+
+
+def codex_threads(path, since):
+    """Every rollout a message sent to this conversation since `since` may
+    have been recorded in: the chain, and the side chats opened from it."""
+    chain = codex_chain(path)
+    if len(chain) == 1 and CODEX_DIR not in path.parents:
+        return chain
+    ids = {_codex_meta(f).get("id") for f in chain} - {None}
+    out = list(chain)
+    try:
+        for f in CODEX_DIR.rglob("rollout-*.jsonl"):
+            try:
+                if f in out or f.stat().st_mtime < since:
+                    continue
+            except OSError:
+                continue
+            m = _codex_meta(f)
+            if m.get("thread_source") == SIDE_CHAT and m.get("forked_from_id") in ids:
+                out.append(f)
+    except OSError:
+        pass
+    return out
+
+
+def side_threads(path):
+    """The side chats opened from this conversation, oldest first.
+
+    A side chat is work in its own right -- one ran 58 turns and 860 tool
+    calls beside its main thread -- and it has a view of its own, named for
+    its place in this list (see session_view). A fork is told from the first
+    few kilobytes of a rollout, so only forks have their header parsed."""
+    if path is None:
+        return []
+    try:
+        if CODEX_DIR not in path.parents:
+            return []
+    except AttributeError:
+        return []
+    ids = {_codex_meta(f).get("id") for f in codex_chain(path)} - {None}
+    out = []
+    try:
+        for f in CODEX_DIR.rglob("rollout-*.jsonl"):
+            try:
+                with open(f, "rb") as fh:
+                    if b'"forked_from_id"' not in fh.read(8192):
+                        continue
+            except OSError:
+                continue
+            m = _codex_meta(f)
+            if m.get("thread_source") == SIDE_CHAT and m.get("forked_from_id") in ids:
+                out.append((m.get("timestamp") or "", f.name, f))
+    except OSError:
+        pass
+    return [f for _, _, f in sorted(out)]
+
+
+_SIDE_VIEW = _re.compile(r"(.+)-side(\d*)")
+
+
+def session_view(n):
+    """(session, side) for the name a session page was opened under.
+
+    A codex session with a side chat is two conversations in one terminal,
+    and each has a page: "<name>" is the main thread, "<name>-side" the
+    first side chat, "<name>-side2" the second. side is 0 for the main
+    thread. A session that is itself called "x-side" keeps its name: the
+    suffix means a side only where no session has it."""
+    def defined(x):
+        return (Path.home() / ".dtach" / (x + ".cmd")).exists()
+    if not defined(n):
+        m = _SIDE_VIEW.fullmatch(n)
+        if m and defined(m.group(1)):
+            return m.group(1), int(m.group(2) or 1)
+    return n, 0
+
+
+def view_transcript(n):
+    """The "codex?file=..." link for the page named n, a side view included,
+    or "" when there is no such conversation (yet)."""
+    base, side = session_view(n)
+    try:
+        cmd = (Path.home() / ".dtach" / (base + ".cmd")).read_text()
+    except OSError:
+        cmd = ""
+    ref = transcript_for(base, cmd)
+    if not side:
+        return ref
+    name = ref.split("file=", 1)[1] if "file=" in ref else ""
+    sides = side_threads(_codex_path(name)) if name.startswith("rollout-") else []
+    return ("codex?file=" + sides[side - 1].name) if side <= len(sides) else ""
+
+
+def view_sides(n):
+    """How many side chats the session behind page n has."""
+    base, _ = session_view(n)
+    try:
+        cmd = (Path.home() / ".dtach" / (base + ".cmd")).read_text()
+    except OSError:
+        return 0
+    ref = transcript_for(base, cmd)
+    name = ref.split("file=", 1)[1] if "file=" in ref else ""
+    return len(side_threads(_codex_path(name))) if name.startswith("rollout-") else 0
+
+
+def panel_refusal(base, side):
+    """Why a message from this view must not be typed now, or "".
+
+    Both panels read one keyboard. A message from the main thread's page
+    goes to the main thread only while its panel has the keyboard, and the
+    side's only while the side has it. For the side that has to be known:
+    with no status line seen, a message "to the side" would be typed
+    wherever the keyboard happens to be."""
+    panel = codex_panel(base)
+    if side:
+        if panel == "side":
+            return ""
+        if panel == "main":
+            return ("the keyboard is on the main panel — press ctrl-/ in the "
+                    "terminal to move it to the side chat, then send")
+        return ("cannot tell which panel has the keyboard — open the terminal "
+                "tab once, so the side chat's status line is seen, then send")
+    if panel == "side":
+        return ("the keyboard is on the side chat's panel — press ctrl-/ in the "
+                "terminal to move it to the main thread, then send")
+    return ""
 
 
 def _text_of(content):
@@ -2044,6 +2751,55 @@ def _warm_transcripts():
 _ASK_FOOTERS = ("press enter to confirm or esc to cancel",)
 
 
+def _replay_words(name, frames=60):
+    """The words in the latest output of a terminal, in the order drawn,
+    every escape sequence taken out. Not a screen: a full-screen program
+    paints by position, so this is what was written lately, and a thing
+    drawn over is still in it until newer frames push it out."""
+    with _REPLAY_LOCK:
+        rec = _REPLAY.get(name)
+        got = list(rec[0][-frames:]) if rec else []
+    out = bytearray()
+    for f in got:
+        ln = f[1] & 0x7F
+        off = 2 + (2 if ln == 126 else 8 if ln == 127 else 0)
+        if f[off:off + 1] == b"0":
+            out += f[off + 1:]
+    text = out.decode("utf-8", "replace")
+    text = _re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", " ", text)
+    text = _re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b.", " ", text)
+    return " ".join(text.split())
+
+
+# codex's split screen: the main thread in one panel, a side chat in the
+# other, one of them holding the keyboard. The panel that has it draws a
+# status line under itself, ending "^/ to switch"; the side's says "Side
+# from main thread". That line is the only place the focus is written down,
+# and it decides which thread a typed message lands in -- three sent from
+# the main web view were answered in a side chat nobody was looking at.
+_PANEL_SWITCH = "^/ to switch"
+
+
+def codex_panel(name):
+    """Which panel has the keyboard: "side", "main", or "" when the terminal
+    has drawn no split-screen status line lately (no side chat open, or no
+    tab was connected to see it drawn)."""
+    words = _replay_words(name, 200)
+    k = words.rfind(_PANEL_SWITCH)
+    if k < 0:
+        return ""
+    status = words[max(0, k - 160):k].lower()
+    # The last status line drawn, not an earlier one further back in it.
+    cut = status.rfind("for shortcuts")
+    if cut >= 0:
+        status = status[cut:]
+    # Seen with the side in front (codex 0.175): "? for shortcuts · Side
+    # from main thread · main closed · ^/ to switch". The main panel's own
+    # wording has not been seen; a switch line that does not name the side
+    # is taken to be it.
+    return "side" if "side from" in status else "main"
+
+
 def replay_asking(name):
     """Is the latest output of this terminal a codex approval prompt?
 
@@ -2054,19 +2810,7 @@ def replay_asking(name):
     bytes the screen was drawn from, kept server-side, so the question is
     answerable here -- for as long as the prompt was drawn while some tab
     was connected, which is when the relay saw it."""
-    with _REPLAY_LOCK:
-        rec = _REPLAY.get(name)
-        frames = list(rec[0][-60:]) if rec else []
-    out = bytearray()
-    for f in frames:
-        ln = f[1] & 0x7F
-        off = 2 + (2 if ln == 126 else 8 if ln == 127 else 0)
-        if f[off:off + 1] == b"0":
-            out += f[off + 1:]
-    text = out.decode("utf-8", "replace")
-    text = _re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", " ", text)
-    text = _re.sub(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b.", " ", text)
-    norm = " ".join(text.split()).lower()
+    norm = _replay_words(name).lower()
     # The footer has to be the last thing drawn, give or take a short line:
     # once the prompt is answered, whatever codex draws next comes after it.
     for f in _ASK_FOOTERS:
@@ -2929,6 +3673,7 @@ def _roots_options(sel):
 def _page_common(page, here, heredir):
     return (page.replace("__ROOTS__", _roots_options(root_of(Path(heredir))[0]))
                 .replace("__HOMEDIR__", _js(str(Path.home())))
+                .replace("__SESSION__", _js(doc_sessions(here)))
                 .replace("__HEREDIR__", _js(str(heredir)))
                 .replace("__HERE__", _js(str(here))))
 
@@ -3369,14 +4114,20 @@ def _md_inline(s, base="", refs=None):
     s = _html.escape(s)
 
     def link(m):
-        target = m.group(2)
-        text = _html.escape(m.group(1) or "")
+        # The line was escaped before this ran, so what the pattern caught is
+        # escaped already. Taken back to what was written, then escaped once
+        # on the way out: escaped again as it stood, "[a & b](x?p=1&q=2)"
+        # showed "a &amp; b" and went to x?p=1&amp;q=2 -- a query with a
+        # parameter called "amp;q".
+        target = _html.unescape(m.group(2))
+        said = _html.unescape(m.group(1) or "")
+        text = _html.escape(said)
         if target.startswith(("http://", "https://")):
             # Link text can say anything -- a local path, another site. When
             # it is not the address itself, the address's host goes next to it.
             from urllib.parse import urlsplit
             host = urlsplit(target).hostname or "?"
-            if (m.group(1) or "").strip() not in (target, ""):
+            if said.strip() not in (target, ""):
                 text += ' <span class="linkhost">(%s)</span>' % _html.escape(host)
             return hold(_anchor(target, text, _html.escape(target)))
         ref = file_ref(target, base)
@@ -3393,7 +4144,7 @@ def _md_inline(s, base="", refs=None):
             target = refs.get(label)
             if not target:
                 return m.group(0)        # no such definition: leave it alone
-            return link(_RefMatch(text, target))
+            return link(_RefMatch(text, _html.escape(target)))   # as link() expects it
         s = _MD_REF.sub(ref_link, s)
 
     s = _MD_BOLD.sub(lambda m: "<strong>%s</strong>" % (m.group(1) or m.group(2)), s)
@@ -3536,7 +4287,10 @@ def _anchor(href, text, shown, cls=""):
     if named or len(shown) > 48:
         a += ('<button class="cp" type="button" title="copy this link" '
               'data-u="%s" data-p="%s">\u29c9</button>'
-              % (_html.escape(href, quote=True), _html.escape(shown, quote=True)))
+              # `shown` is markup already; the button carries the words, so
+              # shift-click copies "a?b=1&c=2" and not "a?b=1&amp;c=2".
+              % (_html.escape(href, quote=True),
+                 _html.escape(_html.unescape(shown), quote=True)))
     return a
 
 # Borrowed from an earlier blockify, which feeds the same KaTeX: a document
@@ -3935,6 +4689,103 @@ def _lib(rel, cdn, ver):
 # Inter, self-hosted and variable: one file covers every weight, so 350 for
 # text and 600 for bold are both real cuts rather than the browser smearing
 # a regular. Latin only -- anything else falls through to the system stack.
+# Pieces the reading pages share, written once. Each was three copies -- the
+# file viewer, the standalone transcript and the session page -- and a fix
+# made in one of them was a fix the other two did not get. A page includes
+# one by its placeholder, as it does the fonts and the KaTeX tags.
+SCROLL_CSS = """  /* Scrollbars the way an editor does them: a thin translucent thumb over
+     the content, no track, no arrows, and a little more contrast while the
+     pointer is on it. Firefox takes the two-property form; WebKit and
+     Blink need the pseudo-elements, and the transparent border plus
+     background-clip is what insets the thumb rather than letting it touch
+     the edge. */
+  * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  ::-webkit-scrollbar { width: 11px; height: 11px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16);
+      border-radius: 8px; border: 3px solid transparent;
+      background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.30);
+      border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:active { background: rgba(255,255,255,.42);
+      border: 2px solid transparent; background-clip: content-box; }"""
+
+COPY_JS = """// One handler for every copy button on the page, wherever the markup came
+// from: the button carries the link, so nothing has to be looked up. Plain
+// click copies the address you would send someone; shift-click copies the
+// path or URL as it is written, which is what you want for a local file.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("button.cp");
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  let text = b.dataset.p || "";
+  if (!e.shiftKey) {
+    try { text = new URL(b.dataset.u, document.baseURI).href; }
+    catch (err) { text = b.dataset.u || text; }
+  }
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch (err) {
+    // No clipboard permission, or an insecure context: the old way.
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand("copy"); } catch (e2) {}
+    ta.remove();
+  }
+  b.classList.toggle("done", ok);
+  b.textContent = ok ? "\u2713" : "\u2717";
+  setTimeout(() => { b.classList.remove("done"); b.textContent = "\u29c9"; }, 1200);
+}, true);
+
+// Typeset the maths the renderer set aside. Deliberately after the fact and
+// deliberately optional: the server sends the LaTeX source, KaTeX turns it
+// into type if it loaded, and if the CDN is unreachable — no internet on the
+// tailnet, say — the source stays on screen exactly as it was, readable.
+function typeset(root) {
+  if (!window.katex) {
+    // Say so rather than leaving raw LaTeX in the prose looking like a
+    // rendering bug: this used to fail silently whenever the library did
+    // not arrive, and "maths does not work" was indistinguishable from
+    // "maths was never attempted".
+    for (const el of (root || document).querySelectorAll(".math, .imath")) {
+      el.classList.add("noks");
+      el.title = "KaTeX did not load — showing the LaTeX source";
+    }
+    return;
+  }
+  const els = (root || document).querySelectorAll(
+    ".math:not([data-tex]), .imath:not([data-tex])");
+  for (const el of els) {
+    el.dataset.tex = "1";
+    let tex = el.textContent.trim();
+    const display = el.classList.contains("math");
+    // B is one backslash, written as an escape on purpose. These templates
+    // are Python strings: a backslash-bracket pair written literally here
+    // loses a level on the way out, and JavaScript then reads what is left
+    // as a plain bracket. So the delimiter test never matched, nothing was
+    // stripped, and KaTeX was handed the delimiters as part of the formula.
+    // It rendered that as a parse error -- in red, which on screen looks
+    // exactly like maths that was never typeset at all.
+    const B = "\\u005c";
+    for (const [open, close] of [[B + "[", B + "]"], ["$$", "$$"],
+                                 [B + "(", B + ")"]]) {
+      if (tex.startsWith(open) && tex.endsWith(close)) {
+        tex = tex.slice(open.length, -close.length).trim();
+        break;
+      }
+    }
+    try {
+      katex.render(tex, el, { displayMode: display, throwOnError: false,
+                              output: "html" });
+    } catch (e) {
+      el.dataset.tex = "err";        // leave the source visible, untouched
+    }
+  }
+}"""
+
 INTER_CSS = """
   @font-face { font-family: Inter; font-style: normal; font-weight: 100 900;
                font-display: swap; src: url(%s) format("woff2"); }
@@ -4009,23 +4860,7 @@ __HLJS__
 __KATEX__
 <style>
 __INTER__
-  /* Scrollbars the way an editor does them: a thin translucent thumb over
-     the content, no track, no arrows, and a little more contrast while the
-     pointer is on it. Firefox takes the two-property form; WebKit and
-     Blink need the pseudo-elements, and the transparent border plus
-     background-clip is what insets the thumb rather than letting it touch
-     the edge. */
-  * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  ::-webkit-scrollbar { width: 11px; height: 11px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-corner { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16);
-      border-radius: 8px; border: 3px solid transparent;
-      background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.30);
-      border: 2px solid transparent; background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:active { background: rgba(255,255,255,.42);
-      border: 2px solid transparent; background-clip: content-box; }
+__SCROLLCSS__
   :root {
     --c-bg: #151515; --c-raised: #20201f; --c-deep: #0b0b0b;
     --c-text: #f0efec; --c-muted: #898781;
@@ -4186,6 +5021,70 @@ __INTER__
        color: var(--c-muted); opacity: .85; padding-left: .75rem;
        border-left: 2px solid rgba(255,255,255,.12); }
   h3 + table { margin-left: .75rem; }
+  /* Notes on the document, as in a session's web tab: select a passage, say
+     what you want done with it, and the notes go together as one message --
+     here to a session you choose, since a file has no message box of its
+     own. A column beside the document when the window has room; on a phone
+     a sheet over its foot, with the document padded so its end can still be
+     scrolled clear of it. */
+  .gone { display: none !important; }
+  #cmts { flex: 0 0 19rem; min-width: 0; box-sizing: border-box; overflow-y: auto;
+          overscroll-behavior: contain; border-left: 1px solid var(--c-line);
+          padding: .5rem .55rem 2rem; }
+  @media (max-width: 900px) {
+    #cmts { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+            max-height: 45vh; border-left: 0; background: var(--c-bg);
+            border-top: 1px solid var(--c-line-strong);
+            padding-bottom: calc(.6rem + env(safe-area-inset-bottom)); }
+    body.notes main { padding-bottom: 48vh; }
+  }
+  @media (max-width: 700px) {
+    body.tree #cmts, body.tree #cmtbar { display: none !important; }
+  }
+  .cmt, #cmtnew { border: 1px solid var(--c-line-strong); border-radius: 8px;
+                  padding: .4rem .55rem; margin-bottom: .4rem;
+                  background: var(--c-raised); font-size: .85rem; position: relative; }
+  .cmt .q, #cmtq { display: block; border-left: 3px solid var(--c-accent);
+                   padding-left: .45rem; margin: 0 1.2rem .3rem 0; color: var(--c-muted);
+                   font-size: .8rem; max-height: 4.3em; overflow: hidden;
+                   overflow-wrap: anywhere; }
+  .cmt .q { cursor: pointer; }
+  .cmt .x { position: absolute; top: 3px; right: 4px; padding: 0 .4rem; }
+  .cmt .t { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cmt .t:empty { display: none; }
+  .cmt .ed { margin-top: .3rem; padding: .1rem .5rem; font-size: .7rem; }
+  .cmt .tag, #cmtnew .tag { display: inline-block; margin-bottom: .25rem; font-size: .68rem;
+                            font-weight: 700; letter-spacing: .02em; color: var(--c-accent); }
+  .cmt.k-wrong .tag, .cmt.k-needsfix .tag { color: var(--c-clay); }
+  .cmt.k-wrong .q, .cmt.k-needsfix .q { border-left-color: var(--c-clay); }
+  #cmtbar { position: fixed; z-index: 30; display: flex; gap: .3rem; flex-wrap: wrap;
+            padding: .3rem; border-radius: 12px; background: #26262c;
+            border: 1px solid var(--c-line-strong); box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  #cmtbar:not(.low) { flex-direction: column; }
+  #cmtbar.low { left: 8px; right: 8px; justify-content: center; }
+  #cmtbar button { padding: .4rem .7rem; font-size: .8rem; }
+  #cmtbar.low button { flex: 1 1 auto; padding: .55rem .4rem; }
+  #cmtbar button[data-k="wrong"], #cmtbar button[data-k="needsfix"] { color: var(--c-clay); }
+  #cmttext { display: block; width: 100%; box-sizing: border-box; resize: vertical;
+             font: 14px/1.4 var(--c-font); color: var(--c-text);
+             background: var(--c-bg); border: 1px solid var(--c-line-strong);
+             border-radius: 8px; padding: .4rem .5rem; }
+  #cmttext:focus { outline: none; border-color: var(--c-accent); }
+  .cmtrow { display: flex; gap: .4rem; justify-content: flex-end; align-items: center;
+            margin-top: .35rem; }
+  /* The choice on a line of its own, Send under it: side by side in a
+     19rem column the label wrapped and the list showed half a name. */
+  #cmtfoot label { font-size: .78rem; color: var(--c-muted); white-space: nowrap; }
+  #cmtto { flex: 1 1 auto; min-width: 0; padding: .35rem .4rem; }
+  #cmtwhy { display: block; font-size: .72rem; color: var(--c-muted); text-align: right;
+            min-height: 1em; }
+  #cmtadd, #cmtsend { background: var(--c-accent); color: #0b1a2a; border: 0;
+                      padding: .35rem .7rem; }
+  #cmtsend:disabled { opacity: .45; cursor: default; }
+  #cmtmsg { font-size: .8rem; color: var(--c-muted); margin-top: .4rem;
+            overflow-wrap: anywhere; }
+  #cmtmsg.bad { color: var(--c-clay); }
+  #cmtmsg:empty { display: none; }
   __EXTRA__
 </style></head><body>
 <header>
@@ -4225,10 +5124,42 @@ __INTER__
     </button>
   </span>
 </header>
-<div id="body"><nav id="tree"></nav><div id="grip"></div><main>__BODY__</main></div>
+<div id="body"><nav id="tree"></nav><div id="grip"></div><main>__BODY__</main>
+<aside id="cmts" class="gone" aria-label="notes on this document">
+  <div id="cmtnew" class="gone">
+    <span id="cmtkind" class="tag"></span>
+    <div id="cmtq"></div>
+    <textarea id="cmttext" rows="2" spellcheck="true" placeholder="your question"
+              aria-label="a note on the selected text"></textarea>
+    <div class="cmtrow"><button id="cmtcancel" type="button">Cancel</button>
+      <button id="cmtadd" type="button">Add</button></div>
+  </div>
+  <div id="cmtlist"></div>
+  <div id="cmtfoot" class="gone">
+    <div class="cmtrow"><label for="cmtto">send to</label>
+      <select id="cmtto" aria-label="the session these notes go to"></select></div>
+    <span id="cmtwhy"></span>
+    <div class="cmtrow"><button id="cmtsend" type="button" disabled>Send notes</button></div>
+  </div>
+  <div id="cmtmsg" role="status"></div>
+</aside></div>
+<div id="cmtbar" class="gone" role="toolbar" aria-label="on the selected text">
+  <button type="button" class="main" data-k="ask">Ask</button>
+  <button type="button" class="main" data-k="explain">Explain</button>
+  <button type="button" class="main" data-k="expand">Expand</button>
+  <button type="button" class="main" data-k="fix">Fix</button>
+  <button type="button" class="main" data-k="mark">Mark ▾</button>
+  <button type="button" class="mark gone" data-k="back" aria-label="back">‹</button>
+  <button type="button" class="mark gone" data-k="wrong">Incorrect</button>
+  <button type="button" class="mark gone" data-k="needsfix">Needs fixing</button>
+</div>
 <div id="tip" hidden></div>
 <script>
 let HERE = __HERE__;
+// Where a note on this document goes unless you say otherwise: the session
+// that last wrote it, or one working in its folder. Worked out by the server
+// for each document shown, this one and any swapped in after it.
+let SESSION = __SESSION__;
 const HOMEDIR = __HOMEDIR__;
 const HEREDIR = __HEREDIR__;
 // A document opens at its beginning. The browser otherwise restores where
@@ -4759,6 +5690,7 @@ async function loadDoc(path, push, raw) {
   sortRows();                            // a folder arrives in name order
   hereDir = d.dir || hereDir;
   markHere(d.path);
+  cmtDoc(d.session);                     // this document's notes, and its session
   if (push !== false) {
     history.pushState({ path: d.path, raw: !!raw }, "",
                       "file?path=" + encodeURIComponent(d.path)
@@ -4802,80 +5734,7 @@ window.addEventListener("popstate", (e) => {
 });
 
 
-// One handler for every copy button on the page, wherever the markup came
-// from: the button carries the link, so nothing has to be looked up. Plain
-// click copies the address you would send someone; shift-click copies the
-// path or URL as it is written, which is what you want for a local file.
-document.addEventListener("click", async (e) => {
-  const b = e.target.closest && e.target.closest("button.cp");
-  if (!b) return;
-  e.preventDefault();
-  e.stopPropagation();
-  let text = b.dataset.p || "";
-  if (!e.shiftKey) {
-    try { text = new URL(b.dataset.u, document.baseURI).href; }
-    catch (err) { text = b.dataset.u || text; }
-  }
-  let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; }
-  catch (err) {
-    // No clipboard permission, or an insecure context: the old way.
-    const ta = document.createElement("textarea");
-    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    try { ok = document.execCommand("copy"); } catch (e2) {}
-    ta.remove();
-  }
-  b.classList.toggle("done", ok);
-  b.textContent = ok ? "\u2713" : "\u2717";
-  setTimeout(() => { b.classList.remove("done"); b.textContent = "\u29c9"; }, 1200);
-}, true);
-
-// Typeset the maths the renderer set aside. Deliberately after the fact and
-// deliberately optional: the server sends the LaTeX source, KaTeX turns it
-// into type if it loaded, and if the CDN is unreachable — no internet on the
-// tailnet, say — the source stays on screen exactly as it was, readable.
-function typeset(root) {
-  if (!window.katex) {
-    // Say so rather than leaving raw LaTeX in the prose looking like a
-    // rendering bug: this used to fail silently whenever the library did
-    // not arrive, and "maths does not work" was indistinguishable from
-    // "maths was never attempted".
-    for (const el of (root || document).querySelectorAll(".math, .imath")) {
-      el.classList.add("noks");
-      el.title = "KaTeX did not load — showing the LaTeX source";
-    }
-    return;
-  }
-  const els = (root || document).querySelectorAll(
-    ".math:not([data-tex]), .imath:not([data-tex])");
-  for (const el of els) {
-    el.dataset.tex = "1";
-    let tex = el.textContent.trim();
-    const display = el.classList.contains("math");
-    // B is one backslash, written as an escape on purpose. These templates
-    // are Python strings: a backslash-bracket pair written literally here
-    // loses a level on the way out, and JavaScript then reads what is left
-    // as a plain bracket. So the delimiter test never matched, nothing was
-    // stripped, and KaTeX was handed the delimiters as part of the formula.
-    // It rendered that as a parse error -- in red, which on screen looks
-    // exactly like maths that was never typeset at all.
-    const B = "\\u005c";
-    for (const [open, close] of [[B + "[", B + "]"], ["$$", "$$"],
-                                 [B + "(", B + ")"]]) {
-      if (tex.startsWith(open) && tex.endsWith(close)) {
-        tex = tex.slice(open.length, -close.length).trim();
-        break;
-      }
-    }
-    try {
-      katex.render(tex, el, { displayMode: display, throwOnError: false,
-                              output: "html" });
-    } catch (e) {
-      el.dataset.tex = "err";        // leave the source visible, untouched
-    }
-  }
-}
+__COPYJS__
 
 // Colour the code once the highlighter has arrived. Optional in the same
 // way the maths is: without it the source is still there, in a monospace
@@ -4937,6 +5796,285 @@ function paint(root) {
   }
 }
 
+// --- notes on the document ------------------------------------------------
+// The same notes as on a conversation, on a file: select a passage, say what
+// you want done with it, keep reading, and send them together. A document
+// has no session of its own to send to, so the notes carry a choice of one
+// -- offered as the session that wrote the file, or one working in its
+// folder -- and go through the route a session's message box uses, so the
+// agent gets them exactly as if they had been typed there. Kept on this
+// device, per file, until sent.
+const COARSE = matchMedia("(pointer: coarse)").matches;
+const CMT_KINDS = {
+  ask:      { label: "Ask",          says: "Question about" },
+  explain:  { label: "Explain",      says: "Explain this" },
+  expand:   { label: "Expand",       says: "Expand on this" },
+  fix:      { label: "Fix",          says: "Fix this" },
+  wrong:    { label: "Incorrect",    says: "This is incorrect -- check it and correct it" },
+  needsfix: { label: "Needs fixing", says: "This needs fixing" },
+};
+const cmtsEl = document.getElementById("cmts"), cmtNew = document.getElementById("cmtnew");
+const cmtQ = document.getElementById("cmtq"), cmtText = document.getElementById("cmttext");
+const cmtKindEl = document.getElementById("cmtkind"), cmtList = document.getElementById("cmtlist");
+const cmtFoot = document.getElementById("cmtfoot"), cmtTo = document.getElementById("cmtto");
+const cmtWhy = document.getElementById("cmtwhy"), cmtMsg = document.getElementById("cmtmsg");
+const cmtSendBtn = document.getElementById("cmtsend"), cmtBar = document.getElementById("cmtbar");
+const NL = String.fromCharCode(10);
+let comments = [], selQuote = "";
+let peers = null, peersAt = 0;        // the sessions that can take a message
+let picked = "";                      // a target chosen by hand, for this document
+let cmtSending = false;
+
+function cmtKey() { return "roost.fnotes." + HERE; }
+function cmtLoad() {
+  comments = [];
+  try { comments = JSON.parse(localStorage.getItem(cmtKey()) || "[]"); } catch (e) {}
+  if (!Array.isArray(comments)) comments = [];
+}
+function cmtSave() {
+  try {
+    if (comments.length) localStorage.setItem(cmtKey(), JSON.stringify(comments));
+    else localStorage.removeItem(cmtKey());
+  } catch (e) {}
+}
+// A phone, or a window too narrow for a third column.
+function cmtNarrow() { return COARSE || window.innerWidth <= 900; }
+
+function cmtSay(text, bad, href) {
+  cmtMsg.textContent = text || "";
+  cmtMsg.classList.toggle("bad", !!bad);
+  if (text && href) {
+    const a = document.createElement("a");
+    a.href = href; a.textContent = "open";
+    cmtMsg.append(" \\u2014 ", a);
+  }
+}
+
+// The choice of session. The server's default first, with its reason beside
+// it; then whatever else is running. Nothing chosen, nothing sent.
+async function cmtPeers() {
+  peersAt = Date.now();
+  try {
+    const j = await (await fetch("api/peers")).json();
+    peers = Array.isArray(j) ? j.map((x) => x && x.name).filter(Boolean) : [];
+  } catch (e) { peers = peers || []; }
+  cmtTargets();
+}
+function cmtTargets() {
+  const s = SESSION || {}, def = s.default || "";
+  const names = [];
+  for (const n of [def].concat(s.here || [],
+       (peers || []).slice().sort((a, b) => cmp(a.toLowerCase(), b.toLowerCase()))))
+    if (n && !names.includes(n)) names.push(n);
+  const want = picked && names.includes(picked) ? picked : def;
+  const opt = (label, value) => {
+    const o = document.createElement("option");
+    o.textContent = label; o.value = value;
+    cmtTo.appendChild(o);
+    return o;
+  };
+  cmtTo.textContent = "";
+  opt(names.length ? "choose a session" : "no session is running", "").disabled = true;
+  for (const n of names) opt("@" + n, n);
+  cmtTo.value = want;
+  cmtWhy.textContent = want && want === def && s.why ? "@" + def + " " + s.why : "";
+  cmtSendBtn.disabled = !cmtTo.value || !comments.length || cmtSending;
+}
+cmtTo.onchange = () => { picked = cmtTo.value; cmtTargets(); };
+
+function cmtDraw() {
+  cmtList.textContent = "";
+  comments.forEach((c, i) => {
+    const k = CMT_KINDS[c.kind] ? c.kind : "ask";
+    const d = document.createElement("div");
+    d.className = "cmt k-" + k;
+    const tag = document.createElement("span");
+    tag.className = "tag"; tag.textContent = CMT_KINDS[k].label;
+    const q = document.createElement("div");
+    q.className = "q"; q.textContent = c.quote; q.title = "show it in the document";
+    q.onclick = () => cmtFind(c.quote);
+    const t = document.createElement("div");
+    t.className = "t"; t.textContent = c.text || "";
+    const ed = document.createElement("button");
+    ed.type = "button"; ed.className = "ed";
+    ed.textContent = c.text ? "edit" : "+ note";
+    ed.onclick = () => cmtCompose1(k, c.quote, i);
+    const x = document.createElement("button");
+    x.type = "button"; x.className = "x"; x.textContent = "\\u00d7"; x.title = "remove";
+    x.onclick = () => { comments.splice(i, 1); cmtSave(); cmtDraw(); };
+    d.append(tag, q, t, ed, x);
+    cmtList.appendChild(d);
+  });
+  cmtSendBtn.textContent = "Send " + comments.length + " note" + (comments.length === 1 ? "" : "s");
+  cmtFoot.classList.toggle("gone", !comments.length);
+  // Shown while there is something in it: a note, one being written, or the
+  // word on where the last ones went.
+  const shown = comments.length > 0 || !cmtNew.classList.contains("gone") || !!cmtMsg.textContent;
+  cmtsEl.classList.toggle("gone", !shown);
+  document.body.classList.toggle("notes", shown);
+  if (shown && (peers === null || Date.now() - peersAt > 30000)) cmtPeers();
+  cmtTargets();
+}
+function cmtFind(q) {
+  const key = q.slice(0, 60);
+  const el = [...mainPane.querySelectorAll("p, li, pre, td, th, h1, h2, h3, h4, blockquote")]
+    .find((e) => e.textContent.replace(/\\s+/g, " ").includes(key));
+  if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+// What is selected in the document, as one line, or null.
+function cmtSelected() {
+  const s = window.getSelection();
+  if (!s || s.isCollapsed || !s.rangeCount) return null;
+  const r = s.getRangeAt(0);
+  if (!mainPane.contains(r.commonAncestorContainer)) return null;
+  const text = s.toString().replace(/\\s+/g, " ").trim();
+  return text.length >= 2 ? { text: text, range: r } : null;
+}
+function cmtBarMain(main) {
+  cmtBar.querySelectorAll(".main").forEach((b) => b.classList.toggle("gone", !main));
+  cmtBar.querySelectorAll(".mark").forEach((b) => b.classList.toggle("gone", main));
+}
+// The actions: beside the passage on a desktop; across the foot on a phone,
+// clear of the phone's own selection menu and above the notes if they show.
+function cmtOffer() {
+  const sel = cmtSelected();
+  if (!sel) { cmtBar.classList.add("gone"); cmtBarMain(true); return; }
+  selQuote = sel.text;
+  const was = cmtBar.classList.contains("gone");
+  cmtBar.classList.remove("gone");
+  if (was) cmtBarMain(true);
+  if (cmtNarrow()) {
+    cmtBar.classList.add("low");
+    cmtBar.style.left = ""; cmtBar.style.top = "";
+    cmtBar.style.bottom = ((cmtsEl.classList.contains("gone") ? 0 : cmtsEl.offsetHeight) + 10) + "px";
+    return;
+  }
+  cmtBar.classList.remove("low");
+  const r = sel.range.getBoundingClientRect();
+  const node = sel.range.startContainer;
+  const blk = (node.nodeType === 1 ? node : node.parentElement)
+    .closest("p, li, pre, td, th, h1, h2, h3, h4, blockquote, table") || mainPane;
+  const pane = mainPane.getBoundingClientRect();
+  const edge = mainPane.contains(blk) ? blk.getBoundingClientRect().right : pane.right;
+  cmtBar.style.bottom = "";
+  cmtBar.style.left = Math.max(pane.left + 8,
+    Math.min(pane.right - cmtBar.offsetWidth - 14, edge + 10)) + "px";
+  cmtBar.style.top = Math.max(pane.top + 6,
+    Math.min(window.innerHeight - cmtBar.offsetHeight - 20, r.top)) + "px";
+}
+let cmtTimer = 0;
+document.addEventListener("selectionchange", () => {
+  clearTimeout(cmtTimer);
+  cmtTimer = setTimeout(cmtOffer, 150);
+});
+mainPane.addEventListener("scroll", () => {
+  if (!cmtBar.classList.contains("gone")) cmtOffer();
+}, { passive: true });
+// Pressing a button must not clear the selection before it is read.
+cmtBar.addEventListener("pointerdown", (e) => e.preventDefault());
+cmtBar.addEventListener("mousedown", (e) => e.preventDefault());
+cmtBar.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.k === "mark") { cmtBarMain(false); return; }
+  if (b.dataset.k === "back") { cmtBarMain(true); return; }
+  const sel = cmtSelected();
+  const q = sel ? sel.text : selQuote;
+  if (!q || !CMT_KINDS[b.dataset.k]) return;
+  cmtBar.classList.add("gone");
+  try { window.getSelection().removeAllRanges(); } catch (err) {}
+  cmtCompose1(b.dataset.k, q, -1);
+});
+// The box for words: a question, or a note on one already added (i >= 0).
+function cmtCompose1(kind, quote, i) {
+  cmtNew.dataset.kind = kind;
+  cmtNew.dataset.quote = quote;
+  cmtNew.dataset.edit = String(i);
+  cmtKindEl.textContent = CMT_KINDS[kind].label;
+  cmtQ.textContent = quote;
+  cmtText.value = i >= 0 ? (comments[i].text || "") : "";
+  cmtText.placeholder = kind === "ask" ? "your question"
+    : "what you noticed, or why -- optional; Add sends it as it is";
+  cmtNew.classList.remove("gone");
+  cmtSay("");
+  cmtDraw();
+  cmtsEl.scrollTop = 0;
+  cmtText.focus();
+}
+function cmtClose() { cmtNew.classList.add("gone"); cmtDraw(); }
+function cmtAdd() {
+  const text = cmtText.value.trim();
+  const kind = cmtNew.dataset.kind || "ask";
+  const i = parseInt(cmtNew.dataset.edit || "-1", 10);
+  if (!text && kind === "ask") { cmtText.focus(); return; }
+  if (i >= 0 && comments[i]) comments[i].text = text;
+  else comments.push({ kind: kind, quote: cmtNew.dataset.quote || "", text: text, t: Date.now() });
+  cmtSave();
+  cmtClose();
+}
+document.getElementById("cmtadd").onclick = cmtAdd;
+document.getElementById("cmtcancel").onclick = cmtClose;
+cmtText.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey || (!COARSE && !e.shiftKey)) && !e.isComposing) {
+    e.preventDefault(); cmtAdd();
+  } else if (e.key === "Escape") cmtClose();
+});
+// The message the agent gets: which file, then what to do with each passage,
+// the passage quoted, any note under it. The path in full -- the session it
+// goes to may be working somewhere else.
+function cmtCompose(list) {
+  const lines = [list.length === 1 ? "On " + HERE + ":"
+                                   : "Notes on " + HERE + " -- please deal with each:", ""];
+  list.forEach((c, i) => {
+    const k = CMT_KINDS[c.kind] ? c.kind : "ask";
+    const q = c.quote.length > 400 ? c.quote.slice(0, 400) + "\\u2026" : c.quote;
+    lines.push((list.length === 1 ? "" : (i + 1) + ". ") + CMT_KINDS[k].says + ": \\u201c" + q + "\\u201d");
+    (c.text || "").split(NL).filter((l) => l.trim()).forEach((l) => lines.push("   " + l));
+    lines.push("");
+  });
+  return lines.join(NL).trim();
+}
+// Sent, the notes go; refused -- no agent in front, or one stopped on a
+// question -- they stay, with the reason, to send again or somewhere else.
+async function cmtSend() {
+  const to = cmtTo.value, key = cmtKey();
+  if (!to || !comments.length || cmtSending) return;
+  cmtSending = true;
+  cmtSay("sending\\u2026");
+  cmtTargets();
+  let err = "";
+  try {
+    const r = await fetch("api/say?name=" + encodeURIComponent(to), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: cmtCompose(comments) }) });
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    err = j.error || (r.ok ? "" : "refused (" + r.status + ")");
+  } catch (e) { err = "could not send: " + e; }
+  cmtSending = false;
+  if (err) { cmtSay("not sent: " + err, true); cmtDraw(); return; }
+  // The document may have been swapped while this was on its way: the notes
+  // that went were the other one's, and these are not to be thrown away.
+  if (cmtKey() === key) comments = [];
+  try { localStorage.removeItem(key); } catch (e) {}
+  cmtSay("sent to @" + to, false, "t?name=" + encodeURIComponent(to));
+  cmtDraw();
+}
+cmtSendBtn.onclick = cmtSend;
+// Another document in the pane: its own notes, and its own session.
+function cmtDoc(session) {
+  SESSION = session || { default: "", why: "", here: [] };
+  picked = "";
+  cmtNew.classList.add("gone");
+  cmtBar.classList.add("gone");
+  cmtSay("");
+  cmtLoad();
+  cmtDraw();
+}
+window.addEventListener("resize", () => { if (!cmtBar.classList.contains("gone")) cmtOffer(); });
+cmtLoad();
+cmtDraw();
+
 window.addEventListener("load", () => {
   typeset(document); paint(document);
   sortRows();          // a listing the server rendered arrives in name order
@@ -4945,7 +6083,8 @@ window.addEventListener("load", () => {
 </body></html>
 """.replace("__HLJS__", HLJS_TAGS).replace("__KATEX__", KATEX_TAGS) \
      .replace("__INTER__", INTER_CSS).replace("__FILESICON__", files_icon(16)) \
-     .replace("__HOMELINK__", home_link(18))
+     .replace("__HOMELINK__", home_link(18)) \
+     .replace("__SCROLLCSS__", SCROLL_CSS).replace("__COPYJS__", COPY_JS)
 
 _JSON_TOK = _re.compile(
     r'("(?:[^"\\]|\\.)*")\s*:|("(?:[^"\\]|\\.)*")|\b(true|false|null)\b'
@@ -5215,7 +6354,10 @@ def file_view(f, data, size=None, partial=False):
 # <codex_internal_context source="goal">.
 _CODEX_NOISE = ("<environment_context", "<user_instructions",
                 "<skills_instructions", "<mcp_instructions",
-                "<codex_internal_context")
+                "<codex_internal_context",
+                # What codex tells a side chat about the history it inherits:
+                # written as a user turn, and nobody's message.
+                "Side conversation boundary.")
 # And the family in general, so the next wrapper codex invents is machinery
 # from the start rather than after someone spots it in a transcript.
 _CODEX_TAG = _re.compile(r"^<([a-z0-9_]+)[\s>]")
@@ -5337,6 +6479,60 @@ def claude_path(sid):
     except OSError:
         pass
     return None
+
+_CLAUDE_CWD = {}                  # path -> (size, the folder its last lines name)
+
+
+def claude_cwd(path):
+    """The folder a Claude conversation is working in, from its own lines.
+
+    Every line Claude Code writes carries the cwd it was written in, and
+    that is the folder a bare file name in an answer is relative to. The
+    per-PID session records say a folder too, but there are several for one
+    conversation -- one per process it has ever run in -- and they disagree:
+    a conversation resumed in a worktree still had a record naming the
+    folder it began in, the web view resolved `NOTES.md` against that, found
+    nothing and left it unlinked, while the terminal tab linked it."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return ""
+    hit = _CLAUDE_CWD.get(str(path))
+    if hit and hit[0] == size:
+        return hit[1]
+    cwd = ""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - (1 << 20)))
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return ""
+    for line in reversed(lines[1:] if size > (1 << 20) else lines):
+        if b'"cwd"' not in line:
+            continue
+        o = _jobj(line)
+        if isinstance(o, dict) and isinstance(o.get("cwd"), str) and o["cwd"].startswith("/"):
+            cwd = o["cwd"]
+            break
+    if len(_CLAUDE_CWD) > 500:
+        _CLAUDE_CWD.clear()
+    _CLAUDE_CWD[str(path)] = (size, cwd)
+    return cwd
+
+
+def transcript_base(want, f, index):
+    """The folder the relative paths in a transcript are relative to.
+
+    For a Claude conversation, the one its own lines name. Only for this:
+    the index's folder is also how a card finds its conversation, and that
+    has to stay the folder the session was started in -- an agent that has
+    since changed directory would otherwise lose its web view."""
+    if want.startswith("claude:"):
+        own = claude_cwd(f)
+        if own:
+            return own
+    return next((x["cwd"] for x in index if x["file"] == want), "")
+
 
 def claude_files(limit=40):
     """Live Claude sessions, newest transcript first, in codex_files' shape."""
@@ -5509,7 +6705,14 @@ def slot_dump(frm, slot, to=""):
     if not text:
         return None, "@%s has not said anything to hand over" % hit[1]
     d = _slots_read()
-    rec = {"id": "%d" % (time.time() * 1000), "from": hit[1], "to": dst[1],
+    # The id is the time in milliseconds, and two dumps can share one: the
+    # second was then sent, drafted or dropped as the first. Moved on until
+    # it is one no held slot has.
+    sid = int(time.time() * 1000)
+    taken = {x["id"] for x in d["slots"]}
+    while str(sid) in taken:
+        sid += 1
+    rec = {"id": str(sid), "from": hit[1], "to": dst[1],
            "slot": slot, "at": time.strftime("%H:%M"), "ts": time.time(),
            "chars": len(text), "text": text, "sent": False}
     d["slots"] = (d["slots"] + [rec])[-200:]       # a clipboard, not an archive
@@ -5683,6 +6886,36 @@ def ensure_claude_term(tmux_name):
         return ""
     return name
 
+def _dtach_started(name):
+    """When the dtach session ~/.dtach/<name> was started, as epoch seconds,
+    or 0 if no such process runs. From the process, not the socket: dtach
+    changes the socket's mode on every attach, and a reboot leaves sockets
+    behind with nothing listening."""
+    want = [b"-n", str(Path.home() / ".dtach" / name).encode()]
+    try:
+        btime = next(int(ln.split()[1]) for ln in Path("/proc/stat").read_text().splitlines()
+                     if ln.startswith("btime "))
+        hz = os.sysconf("SC_CLK_TCK")
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except (OSError, StopIteration, ValueError):
+        return 0
+    for p in pids:
+        try:
+            # By name or by path: restart.sh says "dtach", a test its path.
+            argv = Path("/proc/%s/cmdline" % p).read_bytes().split(b"\0")
+            if argv[0].rsplit(b"/", 1)[-1] != b"dtach" or argv[1:3] != want:
+                continue
+            stat = Path("/proc/%s/stat" % p).read_text()
+        except OSError:
+            continue
+        # Field 22, counted after the command name, which may hold spaces.
+        try:
+            return btime + int(stat.rsplit(")", 1)[1].split()[19]) / hz
+        except (IndexError, ValueError):
+            return 0
+    return 0
+
+
 def session_id_for(name):
     """The agent session id behind a roost name, from evidence only, or "".
 
@@ -5715,6 +6948,13 @@ def session_id_for(name):
             tail = fh.read().decode("utf-8", "replace").splitlines()
     except OSError:
         tail = []
+    # Only from the session running now. After a reboot delta's codex
+    # started a new conversation, and its page kept showing the October one:
+    # the last event under the name was that conversation's SessionEnd, from
+    # before the reboot, and the new one had logged nothing yet. An ended
+    # session is not the current one, and nor is anything logged before the
+    # current process started.
+    since = _dtach_started(name)
     for ln in reversed(tail):
         if ('"name": "%s"' % name) not in ln:
             continue
@@ -5724,6 +6964,17 @@ def session_id_for(name):
             continue
         if not isinstance(ev, dict) or (home and ev.get("cwd") != home):
             continue
+        # A /btw side chat is a thread of its own, under the same name: its
+        # start took the page to a conversation of three questions, and its
+        # end read as the session's own and sent the page back to whatever
+        # the definition names. It is beside the conversation: not counted.
+        if is_side_chat(ev.get("session") or ""):
+            continue
+        at = ev.get("at")
+        if since and isinstance(at, (int, float)) and at < since - 5:
+            break                       # older still: from an earlier run
+        if ev.get("event") == "SessionEnd":
+            break
         sid = ev.get("session") or ""
         if isinstance(sid, str) and sid and all(c.isalnum() or c in "-_" for c in sid):
             return sid
@@ -5895,11 +7146,28 @@ def _roll_lock(key):
 # transcript has no message for it -- only this event -- and a /goal sent
 # from the web view left nothing on the page: it seemed not to work at all,
 # though codex had taken it.
+#
+# Two forms. Up to codex 0.172 a thread_goal_updated event carried the
+# objective and its status. By 0.179 "/goal <words>" is recorded as a user
+# message, and the goal as the output of a tool codex calls on itself --
+# a function_call_output named goal_objective -- with no event at all: the
+# goal was set, ran for an hour and forty minutes, and the page said there
+# was none. That form has no status; it is shown as active.
+_GOAL_MARKS = (b'"thread_goal_updated"', b'"goal_objective"')
+
+
 def _goal_of(o):
+    p = o.get("payload") or {}
+    if not isinstance(p, dict):
+        return None
+    if o.get("type") == "response_item":
+        if p.get("type") == "function_call_output" and p.get("name") == "goal_objective" \
+           and isinstance(p.get("output"), str) and p["output"].strip():
+            return {"objective": p["output"].strip()[:2000], "status": "active"}
+        return None
     if o.get("type") != "event_msg":
         return None
-    p = o.get("payload") or {}
-    if not isinstance(p, dict) or p.get("type") != "thread_goal_updated":
+    if p.get("type") != "thread_goal_updated":
         return None
     g = p.get("goal") or {}
     if not isinstance(g, dict) or not isinstance(g.get("objective"), str):
@@ -5924,7 +7192,8 @@ def goal_of_file(path):
                 start = max(0, end - (4 << 20))
                 fh.seek(start)
                 buf = fh.read(end - start) + carry
-                k = buf.rfind(b'"thread_goal_updated"')
+                last = lambda upto: max(buf.rfind(mk, 0, upto) for mk in _GOAL_MARKS)
+                k = last(len(buf))
                 while k >= 0:
                     a = buf.rfind(b"\n", 0, k) + 1
                     b = buf.find(b"\n", k)
@@ -5934,7 +7203,7 @@ def goal_of_file(path):
                             return g
                     else:
                         break               # its line starts in the chunk before
-                    k = buf.rfind(b'"thread_goal_updated"', 0, a)
+                    k = last(a)
                 # Keep the first, partial line for the next chunk back.
                 cut = buf.find(b"\n")
                 carry = buf[:cut] if cut >= 0 else buf
@@ -5971,11 +7240,67 @@ def _goal_text(g):
     return "goal: " + g["objective"] + ("" if st in ("", "active") else " · " + st)
 
 
-def rollout_conv(path):
+def rollout_conv(path, _depth=0):
     """Cached conversation rows for a rollout, brought up to date.
 
     Returns {"rows", "hidden", "kinds", "ess"}. Rows are (role, text) for
     user and assistant entries only."""
+    own = _rollout_conv_one(path)
+    # A forked codex thread is its parent's conversation up to the fork, then
+    # its own (see _codex_meta). The parent is read the same way, so a fork
+    # of a fork of a fork is one conversation too.
+    if _depth < 60:
+        parent = codex_parent(path)
+        if parent is not None:
+            return _conv_joined(path, own, rollout_conv(parent, _depth + 1),
+                                _codex_meta(path).get("timestamp") or "")
+    return own
+
+
+_JOINED = {}                      # path -> (what it was built from, the result)
+FORK_MARK = "codex continued in a new thread here"
+
+
+def _conv_joined(path, own, par, forked_at):
+    """The parent's rows written before the fork, a mark, then the fork's.
+
+    Cut by time, not by codex's ordinal: every row carries the stamp of its
+    line, and a parent that went on after a side chat was opened must not
+    lend the side chat what it said afterwards. Built again only when either
+    side has grown, since a page asks every few seconds whether anything
+    changed and the parent can be a gigabyte's worth of rows."""
+    key = str(path)
+    sig = (id(own), len(own["rows"]), id(par), len(par["rows"]), forked_at)
+    hit = _JOINED.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
+    pts = list(par.get("ts") or [])
+    n = len(par["rows"])
+    pts += [""] * (n - len(pts))
+    cut = forked_at[:19]
+    while cut and n > 0 and pts[n - 1][:19] > cut:
+        n -= 1
+    rows = par["rows"][:n] + [("compacted", FORK_MARK)] + own["rows"]
+    kinds = par["kinds"][:n] + ["mark"] + own["kinds"]
+    ess = par["ess"][:n] + [True] + own["ess"]
+    # Whether something said ends its turn depends on what follows it, and
+    # what follows the parent's last words is now the fork: judge those again.
+    k = n
+    while k > 0 and kinds[k - 1] != "ask":
+        k -= 1
+    for i in range(k, n):
+        ess[i] = _codex_essential(kinds, rows, i)
+    out = {"rows": rows, "kinds": kinds, "ess": ess,
+           "ts": pts[:n] + [forked_at] + list(own.get("ts") or []),
+           "hidden": par.get("hidden", 0) + own.get("hidden", 0)}
+    goal = own.get("goal") or par.get("goal")
+    if goal:
+        out["goal"] = goal
+    _JOINED[key] = (sig, out)
+    return out
+
+
+def _rollout_conv_one(path):
     key = str(path)
     with _roll_lock(key):
         try:
@@ -6426,7 +7751,10 @@ def session_ask(name):
                 "text": ("codex is asking to run a command" if pend
                          else "codex is asking a question in the terminal")}
     return {"kind": "codex", "state": "idle" if codex_quiet_for(cmd) else "working",
-            "command": None, "text": ""}
+            "command": None, "text": "",
+            # Which panel of a split screen has the keyboard, when known:
+            # each thread's page says so before a message is typed.
+            "panel": codex_panel(name)}
 
 
 # The keys codex's approval prompt takes. No Enter after any of them: the
@@ -6444,6 +7772,100 @@ def _codex_cwd(cmd):
         return str(_xpath(m.group(1)).resolve())
     except (OSError, ValueError, RuntimeError):
         return ""
+
+
+def _session_folders():
+    """{session name: its folder}, read now rather than at start.
+
+    The viewer's roots are built once, so a session added since is not among
+    them, and they hold one name per folder where two sessions can share one.
+    A note has to be able to go to either, so this keeps every name."""
+    out = {}
+    for card, d in FOLDERS.items():
+        try:
+            out[card + SUFFIX] = str(_xpath(d).resolve())
+        except (OSError, ValueError, RuntimeError):
+            pass
+    try:
+        for f in (Path.home() / ".dtach").glob("*.cmd"):
+            d = _codex_cwd(_read_small(f))
+            if d:
+                out.setdefault(f.stem, d)
+    except OSError:
+        pass
+    return out
+
+
+def _inside(p, d):
+    return bool(d) and (p == d or p.startswith(d.rstrip("/") + "/"))
+
+
+def _last_writer(p, folders, span=9 << 20):       # the log's cap, and a bit
+    """The session whose tool call last wrote file p, from roost's own event
+    log, or "".
+
+    roost-watch puts the paths a writing call names on its line. Only a call
+    that finished counts -- a refused edit logs its start and nothing else --
+    and only from the folder its session runs in: codex runs every session's
+    hooks in one shared process carrying the first one's name, so a line's
+    name is not to be believed on its own (see session_id_for). The log
+    rotates, so this reaches back weeks, not for ever."""
+    needle = json.dumps(p).encode()
+    try:
+        with EVENTS.open("rb") as fh:
+            fh.seek(0, 2)
+            fh.seek(max(0, fh.tell() - span))
+            buf = fh.read()
+    except OSError:
+        return ""
+    at = len(buf)
+    for _ in range(200):                    # lines naming it, newest first
+        at = buf.rfind(needle, 0, at)
+        if at < 0:
+            return ""
+        start = buf.rfind(b"\n", 0, at) + 1
+        end = buf.find(b"\n", at)
+        try:
+            ev = json.loads(buf[start: end if end >= 0 else len(buf)])
+        except ValueError:
+            ev = None
+        at = start
+        if not isinstance(ev, dict) or ev.get("event") != "PostToolUse":
+            continue
+        files, name = ev.get("files"), ev.get("name")
+        if not isinstance(files, list) or p not in files or not isinstance(name, str):
+            continue
+        if _inside(str(ev.get("cwd") or ""), folders.get(name, "")):
+            return name
+    return ""
+
+
+def doc_sessions(path):
+    """Where a note on a file can go: {"default", "why", "here"}.
+
+    The default is the session that last wrote the file; failing that, one
+    whose folder holds it, the innermost such folder. "here" is every session
+    in that folder -- two can share one, and nothing but the log says which
+    of them wrote what. Only sessions with an agent in front are named: a
+    note typed into a plain shell would be run as a command. No conversation
+    is read for this."""
+    try:
+        p = str(_xpath(path).resolve())
+    except (OSError, ValueError, RuntimeError):
+        return {"default": "", "why": "", "here": []}
+    try:
+        live = {t[1] for t in ccmsg.targets()}
+    except Exception:
+        live = set()
+    folders = {n: d for n, d in _session_folders().items() if n in live}
+    depth = max([len(d) for d in folders.values() if _inside(p, d)] or [0])
+    here = sorted((n for n, d in folders.items() if depth and len(d) == depth
+                   and _inside(p, d)), key=str.lower)
+    wrote = _last_writer(p, folders)
+    if wrote:
+        return {"default": wrote, "why": "wrote this file", "here": here}
+    return {"default": here[0] if here else "",
+            "why": "its folder" if here else "", "here": here}
 
 
 def term_entries():
@@ -6979,6 +8401,29 @@ PAGE = """<!doctype html>
   .waited { font-size: .68rem; font-weight: 600; color: #c9a7f0; white-space: nowrap;
             border: 1px solid #4a3a66; border-radius: 999px; padding: .05rem .45rem; }
   #hdr #new { color: #7aa7ff; margin-left: auto; }
+  #hdr #cog { background: none; border: 0; padding: .3rem .4rem; margin: 0; color: #7aa7ff;
+              border-radius: 8px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  #hdr #cog svg { display: block; }
+  #hdr #cog:hover, #hdr #cog.on { background: rgba(255,255,255,.07); }
+  #manage { border: 1px solid #2c2c33; border-radius: 12px; background: #17181c;
+            padding: .7rem .8rem; margin: -.4rem 0 1rem; font-size: .9rem; }
+  #manage h2 { font-size: .95rem; font-weight: 600; margin: 0 0 .2rem; color: #e8e8ea; }
+  #manage .ag + .ag { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid #2c2c33; }
+  #manage .ver { color: #9a9aa0; }
+  #manage .ver b { color: #e8e8ea; font-weight: 600; }
+  #manage .names { color: #9a9aa0; font-size: .8rem; overflow-wrap: anywhere; margin: .15rem 0; }
+  #manage .btns { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
+  #manage button { font: inherit; font-size: .82rem; font-weight: 600; color: #fff;
+                   background: #26262c; border: 1px solid #44444e; border-radius: 999px;
+                   padding: .35rem .8rem; cursor: pointer; }
+  #manage button.arm { background: #8a2f22; border-color: #c05a45; }
+  #manage button:disabled { opacity: .4; cursor: default; }
+  #manage .rows { margin-top: .5rem; font-size: .8rem; }
+  #manage .rows div { display: flex; gap: .5rem; padding: .1rem 0; }
+  #manage .rows i { flex: 0 0 9.5rem; font-style: normal; color: #e8e8ea; overflow-wrap: anywhere; }
+  #manage .rows span { color: #9a9aa0; }
+  #manage .rows .did span { color: #8fd18a; }
+  #manage .foot { margin-top: .7rem; display: flex; gap: .6rem; align-items: center; color: #9a9aa0; font-size: .8rem; }
   /* The files link used to be the one thing pushed to the end; now the two
      controls travel together. */
   #hdr #files { margin-left: 0; }
@@ -7020,6 +8465,20 @@ PAGE = """<!doctype html>
   #plist .prow .tag { font-size: .72rem; border-radius: 6px; padding: .05rem .35rem;
                       border: 1px solid #2f4d2f; color: #8fc98f; }
   #plist .prow .tag.on { border-color: #4a4a55; color: #8a8a93; }
+  /* Public is the one worth seeing before you work in it: what goes into a
+     public repository is out in the world. Private is the usual case and
+     carries no mark. */
+  #plist .prow .tag.pub { border-color: #8a6a1f; color: #e0b54a; }
+  #plist .prow .tag.arch { border-color: #4a4a55; color: #6f6f76; }
+  #ptabs { display: flex; border-bottom: 1px solid #2a2a31; }
+  #ptabs[hidden] { display: none; }
+  #ptabs button { flex: 1 1 0; background: none; border: 0; color: #8a8a93;
+                  font: inherit; padding: .55rem .4rem; cursor: pointer;
+                  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  #ptabs button.on { color: #cfe0ff; border-bottom-color: #7aa7ff; }
+  #plist .prow .desc { color: #6f6f76; font-size: .8rem; overflow: hidden;
+                       white-space: nowrap; text-overflow: ellipsis; min-width: 0;
+                       flex: 1 1 0; }
   #plist .empty { color: #6f6f76; padding: .7rem; }
   .pfoot { display: flex; gap: .5rem; flex-wrap: wrap; }
   /* Which agent, as two words you can hit rather than a dropdown: there are
@@ -7032,6 +8491,7 @@ PAGE = """<!doctype html>
   .pfoot #pname { flex: 1 1 auto; min-width: 0; }
   .pnewrow { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center;
              padding: .45rem 0 0; font-size: .85rem; }
+  .pnewrow[hidden] { display: none; }
   #pnew { background: none; border: 1px solid #3a5a9a; color: #cfe0ff;
           border-radius: 6px; padding: .3rem .6rem; font: inherit; }
   #pnew.on { background: #23304a; }
@@ -7140,6 +8600,12 @@ PAGE = """<!doctype html>
   .acts button.arm { background: #8a2f22; border-color: #c05a45; }
   .acts button:disabled { opacity: .35; cursor: default; }
   .acts .q { font-size: .8rem; opacity: .85; }
+  .acts .q.why { flex: 1 1 100%; }
+  .acts .q.why:empty { display: none; }
+  /* 16px, or a phone zooms the page in when the box is tapped. */
+  .acts input.newname { flex: 1 1 8rem; min-width: 6rem; font: inherit; font-size: 16px;
+                        padding: .3rem .5rem; border-radius: 8px; color: #fff;
+                        background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.5); }
   #msg { min-height: 1.4rem; color: #9a9aa0; font-size: .85rem; }
   /* On a phone the two labels ate ~150px of a 390px screen laid out
      horizontally, squeezing the card until its caption wrapped to three
@@ -7196,7 +8662,18 @@ PAGE = """<!doctype html>
      title="files — the tree, and every session's folder (opens a tab)">
     __FILESICON__
   </a>
+  <button id="cog" type="button" title="manage — installed versions, restart sessions"
+          aria-label="manage sessions" aria-expanded="false">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+         stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/>
+    </svg>
+  </button>
 </h1>
+<!-- Management, behind the cog: what is installed, which sessions are still
+     on something older, and a restart for them. Drawn by the script. -->
+<div id="manage" hidden></div>
 <div id="list"></div>
 <p id="msg"></p>
 
@@ -7208,6 +8685,13 @@ PAGE = """<!doctype html>
   <div class="box">
     <div class="ptop"><strong>new session</strong>
       <button id="pclose" type="button" title="close">&times;</button></div>
+    <!-- Two ways to a session, as two tabs: a folder already on this
+         machine (or a new repository made in one), or a repository on
+         GitHub, cloned here first. Shown only with repo_sources set. -->
+    <div id="ptabs" role="tablist" hidden>
+      <button id="ptlocal" type="button" role="tab" class="on">on this machine</button>
+      <button id="ptgh" type="button" role="tab">clone from GitHub</button>
+    </div>
     <input id="pq" type="search" placeholder="search repositories under the root"
            autocomplete="off" spellcheck="false">
     <div id="pwhere"></div>
@@ -7476,6 +8960,12 @@ function colourOf(s) {
 }
 
 function render(sessions) {
+  // Not under a question a card is asking -- which agent to fork as, the
+  // name to rename to. The timed refresh already holds off for one, but a
+  // refresh asked for earlier can answer late: on a slow phone link it
+  // arrived after the rename box had opened, redrew the card, and the box
+  // and what was typed in it were gone. The next refresh draws this.
+  if (document.querySelector("#list .acts.arm")) return;
   LAST = sessions;
   const list = document.getElementById("list");
   list.innerHTML = "";
@@ -7788,8 +9278,81 @@ function actsFor(s, card, go) {
   open.type = "button"; open.className = "open"; open.textContent = "open";
   open.disabled = !s.href;
   open.onclick = (e) => { e.stopPropagation(); go(); };
-  a.append(open, startButton(s, card), stopButton(s), forkButton(s, a), endButton(s));
+  a.append(open, startButton(s, card), stopButton(s), forkButton(s, a), renameButton(s, a), endButton(s));
   return a;
+}
+
+// Another name for the card: asked in place of the buttons, as fork asks
+// its question. A fork is named by rule (a Claude Code session beside
+// zeta-cx came out zeta-cxcc), and this is how the name gets to be the one
+// meant. The server takes it only for a stopped session, and says so.
+function renameButton(s, bar) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "rename"; b.textContent = "rename";
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const keep = [...bar.children];
+    bar.textContent = "";
+    bar.classList.add("arm");
+    const restore = () => { bar.classList.remove("arm"); bar.textContent = ""; bar.append(...keep); };
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.className = "newname"; inp.value = s.name.replace(/^term:/, "");
+    inp.autocapitalize = "off"; inp.autocomplete = "off"; inp.spellcheck = false;
+    inp.maxLength = 40;
+    inp.setAttribute("aria-label", "new name for " + (s.label || s.name));
+    inp.onclick = (ev) => ev.stopPropagation();
+    const go = document.createElement("button");
+    go.type = "button"; go.className = "agent"; go.textContent = "rename";
+    // Why not, beside the box: said only in the line at the top of the
+    // page, a refusal read as a button that did nothing.
+    const why = document.createElement("span");
+    why.className = "q why";
+    // A running session is renamed by stopping it, and that is asked for:
+    // the refusal turns the button into the question, and a second tap is
+    // the answer -- stop, rename, and for a Claude card start again.
+    let stopToo = false;
+    const word = () => (stopToo ? "stop & rename" : "rename");
+    const run = async (ev) => {
+      ev.stopPropagation();
+      const msg = document.getElementById("msg"), label = s.label || s.name;
+      const to = inp.value.trim();
+      if (!to || to === s.name.replace(/^term:/, "")) { restore(); return; }
+      go.textContent = "…";
+      try {
+        const r = await fetch("api/rename?name=" + encodeURIComponent(s.name)
+                              + "&to=" + encodeURIComponent(to) + (stopToo ? "&stop=1" : ""),
+                              { method: "POST" });
+        const j = await r.json();
+        msg.textContent = label + ": " + (j.error || j.result);
+        if (j.error) {
+          if (!stopToo && j.error.includes("stop it first")) {
+            stopToo = true;
+            go.classList.add("arm");
+            why.textContent = "it is running \\u2014 press Enter or tap again to stop it, rename it"
+              + (s.kind === "codex" ? "" : " and start it again");
+          } else why.textContent = j.error;
+          go.textContent = word();
+          inp.focus();
+          return;                                  // the name stays, to fix
+        }
+        if (j.name && s.dir) rowcurSet(s.dir, j.name);
+      } catch (err) { why.textContent = String(err); go.textContent = word(); return; }
+      OPEN_ACT = null;
+      bar.classList.remove("arm");
+      refresh();
+    };
+    go.onclick = run;
+    inp.onkeydown = (ev) => {
+      if (ev.key === "Enter") run(ev);
+      else if (ev.key === "Escape") { ev.stopPropagation(); restore(); }
+    };
+    const back = document.createElement("button");
+    back.type = "button"; back.textContent = "‹"; back.title = "back";
+    back.onclick = (ev) => { ev.stopPropagation(); restore(); };
+    bar.append(back, inp, go, why);
+    inp.focus(); inp.select();
+  };
+  return b;
 }
 document.addEventListener("click", (e) => {
   if (e.target.closest && e.target.closest("#list .sess")) return;
@@ -7996,18 +9559,105 @@ async function refresh(quiet) {
   }
 }
 
-async function pressBtn(btn, name, label) {
-  btn.classList.add("busy");
-  document.getElementById("msg").textContent = label + ": …";
-  try {
-    const r = await fetch("api/press?name=" + encodeURIComponent(name), { method: "POST" });
-    const j = await r.json();
-    document.getElementById("msg").textContent = label + ": " + (j.result || j.error);
-  } catch (e) {
-    document.getElementById("msg").textContent = label + ": " + e;
-  }
-  setTimeout(refresh, 1500);
+// ------------------------------------------------------------ management
+// Behind the cog: for each agent, the version installed and the sessions
+// still running an older one -- an update changes the program on disk and
+// nothing that is running -- with a restart for those, or for all. The
+// server restarts only idle sessions, each on the conversation it is in,
+// and says of every one what it did or why not. Restarts ask first, as
+// stop and end do; while they run the panel follows along.
+const mg = document.getElementById("manage"), cog = document.getElementById("cog");
+const AGENT_NAMES = { claude: "Claude Code", codex: "codex" };
+let mgTimer = 0;
+function mgEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
 }
+async function mgLoad(fresh) {
+  clearTimeout(mgTimer);
+  if (mg.hidden) return;
+  let j;
+  try { j = await (await fetch("api/manage" + (fresh ? "?fresh=1" : ""), { cache: "no-store" })).json(); }
+  catch (e) { mg.textContent = "could not ask the server: " + e; return; }
+  mgDraw(j);
+  if (j.job && j.job.running) mgTimer = setTimeout(mgLoad, 2000);
+}
+function mgButton(agent, scope, text, off) {
+  const b = mgEl("button", "", text);
+  b.type = "button"; b.disabled = !!off; b.dataset.scope = scope;
+  let armed = false, t = 0;
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!armed) {
+      armed = true; b.classList.add("arm"); b.textContent = text + "?";
+      clearTimeout(t);
+      t = setTimeout(() => { armed = false; b.classList.remove("arm"); b.textContent = text; }, 6000);
+      return;
+    }
+    clearTimeout(t);
+    b.disabled = true; b.textContent = "starting…";
+    try {
+      const j = await (await fetch("api/manage/restart?agent=" + agent + "&scope=" + scope,
+                                   { method: "POST" })).json();
+      if (j.error) document.getElementById("msg").textContent = j.error;
+    } catch (err) { document.getElementById("msg").textContent = String(err); }
+    mgLoad();
+  };
+  return b;
+}
+function mgDraw(j) {
+  mg.textContent = "";
+  const busy = !!(j.job && j.job.running);
+  for (const agent of ["claude", "codex"]) {
+    const a = j[agent] || { sessions: [] };
+    const run = a.sessions.filter((s) => s.running), behind = run.filter((s) => s.behind);
+    const box = mgEl("div", "ag");
+    box.dataset.agent = agent;
+    box.append(mgEl("h2", "", AGENT_NAMES[agent]));
+    const ver = mgEl("div", "ver");
+    ver.append("installed ", mgEl("b", "", a.installed || "not found"),
+               " · " + run.length + " running, " + behind.length + " on an older version");
+    box.append(ver);
+    if (behind.length) {
+      box.append(mgEl("div", "names", "older: " + behind.map((s) =>
+        "@" + s.label + (s.version ? " (" + s.version + ")" : "")).join(", ")));
+    }
+    const btns = mgEl("div", "btns");
+    btns.append(mgButton(agent, "behind", "restart the " + behind.length + " on an older version", !behind.length || busy),
+                mgButton(agent, "all", "restart all " + run.length, !run.length || busy));
+    box.append(btns);
+    if (j.job && j.job.agent === agent && (j.job.rows.length || busy)) {
+      const rows = mgEl("div", "rows");
+      for (const r of j.job.rows) {
+        const d = mgEl("div", /^restarted/.test(r.result) ? "did" : "");
+        d.append(mgEl("i", "", "@" + r.name), mgEl("span", "", r.result));
+        rows.append(d);
+      }
+      if (busy) rows.append(mgEl("div", "", "restarting…"));
+      box.append(rows);
+    }
+    mg.append(box);
+  }
+  const foot = mgEl("div", "foot");
+  const again = mgEl("button", "", "check again");
+  again.type = "button"; again.id = "mgcheck";
+  again.onclick = (e) => { e.stopPropagation(); again.textContent = "checking…"; mgLoad(true); };
+  foot.append(again, mgEl("span", "", "only idle sessions are restarted, each on the conversation it is in"));
+  mg.append(foot);
+  // A restart that has just finished changed what the cards say.
+  if (!busy && mg.dataset.busy === "1") refresh(true);
+  mg.dataset.busy = busy ? "1" : "";
+}
+cog.onclick = (e) => {
+  e.stopPropagation();
+  mg.hidden = !mg.hidden;
+  cog.classList.toggle("on", !mg.hidden);
+  cog.setAttribute("aria-expanded", String(!mg.hidden));
+  if (!mg.hidden) { mg.textContent = "checking…"; mgLoad(); }
+};
+mg.addEventListener("click", (e) => e.stopPropagation());
 
 // ---------------------------------------------------------------- picker
 // Pick a folder, get a card. Everything on screen is built with textContent:
@@ -8026,6 +9676,73 @@ let pSel = "";                   // the folder the footer acts on
 let pSelNode = null;
 let pRoot = "";
 let pAgent = "claude";           // which agent the button will start
+// The configured GitHub sources (repo_sources), and what they hold: null
+// until listed. Their repositories already on disk stay in the tree, where
+// they are; the GitHub tab offers the rest, to be cloned.
+const GH_SOURCES = __GHSRC__;
+let pRemote = null;
+let pRemoteBy = new Map();       // owner/name, lower-cased -> repository
+let pTab = "local";              // "local": the tree; "gh": GitHub
+const ptabs = document.getElementById("ptabs");
+const pnewrow = document.querySelector(".pnewrow");
+ptabs.hidden = !GH_SOURCES.length;
+
+function ptab(which) {
+  if (which === pTab) return;
+  pTab = which;
+  document.getElementById("ptlocal").classList.toggle("on", which === "local");
+  document.getElementById("ptgh").classList.toggle("on", which === "gh");
+  pnewrow.hidden = which === "gh";
+  if (which === "gh" && pNew) pnewmode(false);
+  pq.placeholder = which === "gh" ? "search " + GH_SOURCES.join(", ") + " on GitHub"
+                                  : "search repositories under the root";
+  pSel = ""; pSelNode = null; pname.value = "";
+  pact();
+  pdraw();
+  plist.scrollTop = 0;
+}
+document.getElementById("ptlocal").onclick = () => ptab("local");
+document.getElementById("ptgh").onclick = () => ptab("gh");
+
+function ptag(text, cls) {
+  const t = document.createElement("span");
+  t.className = "tag " + cls;
+  t.textContent = text;
+  return t;
+}
+
+function pdisk(nodes, into) {
+  for (const n of nodes) { if (n.gh) into.add(n.gh); pdisk(n.kids, into); }
+  return into;
+}
+
+// The GitHub tab: every listed repository not already on disk, newest push
+// first within each source. Returns how many were not on disk, for the
+// line above the list.
+function pgithub(into, term) {
+  const disk = pTree ? pdisk(pTree.nodes, new Set()) : new Set();
+  const all = ((pRemote && pRemote.repos) || []).filter((r) => !disk.has(r.full.toLowerCase()));
+  const hits = all.filter((r) => !term || r.full.toLowerCase().includes(term)
+                                 || r.desc.toLowerCase().includes(term));
+  for (const r of hits) {
+    const row = document.createElement("div");
+    const key = "gh:" + r.full;
+    row.className = "prow" + (key === pSel ? " sel" : "");
+    const n = document.createElement("span");
+    n.className = "nm";
+    n.textContent = r.full;
+    row.appendChild(n);
+    if (r.public) row.appendChild(ptag("public", "pub"));
+    if (r.archived) row.appendChild(ptag("archived", "arch"));
+    const d = document.createElement("span");
+    d.className = "desc";
+    d.textContent = r.desc;
+    row.appendChild(d);
+    row.onclick = () => psel({ path: key, name: r.name.replace(/[.]/g, "-"), remote: r });
+    into.appendChild(row);
+  }
+  return all.length;
+}
 
 function shortPath(path) {
   if (!pRoot || path === pRoot) return path;
@@ -8067,6 +9784,8 @@ function ptree(nodes, depth, into, term) {
       t.className = "tag" + (n.added ? " on" : "");
       t.textContent = n.added ? "has a card" : "repo";
       row.appendChild(t);
+      const r = n.gh && pRemoteBy.get(n.gh);
+      if (r && r.public) row.appendChild(ptag("public", "pub"));
     }
     row.onclick = () => { psel(n); };
     into.appendChild(row);
@@ -8084,6 +9803,9 @@ const ptmpl = document.getElementById("ptmpl");
 const ptmpll = document.getElementById("ptmpll");
 function pnewmode(on) {
   pNew = on;
+  // A repository on GitHub cannot be the parent of a new one.
+  if (on && pSelNode && pSelNode.remote) { pSel = ""; pSelNode = null; }
+  pdraw();
   pnew.classList.toggle("on", on);
   ptmpll.hidden = !on;
   pname.placeholder = on ? "new repository name" : "card name";
@@ -8103,7 +9825,16 @@ function pact() {
                          : "name the new repository";
     return;
   }
-  if (!pSelNode) { pgo.disabled = true; pgo.textContent = "choose a repository"; return; }
+  if (!pSelNode) {
+    pgo.disabled = true;
+    pgo.textContent = pTab === "gh" ? "choose one to clone" : "choose a repository";
+    return;
+  }
+  if (pSelNode.remote) {
+    pgo.disabled = false;
+    pgo.textContent = "clone " + pSelNode.remote.full + ", start " + what;
+    return;
+  }
   // "has a card" is about a Claude session in that folder; a codex terminal
   // beside it is an ordinary thing to want, so only Claude Code is refused.
   const taken = pSelNode.added && pAgent === "claude";
@@ -8137,17 +9868,30 @@ function pdraw() {
   const term = pq.value.trim().toLowerCase();
   plist.textContent = "";
   const box = document.createElement("div");
-  const any = ptree(pTree.nodes, 0, box, term);
-  plist.appendChild(box);
-  if (!any) {
+  const empty = (text) => {
     const e = document.createElement("div");
     e.className = "empty";
-    e.textContent = term ? "nothing matches" : "no repositories under the root";
+    e.textContent = text;
     plist.appendChild(e);
+  };
+  if (pTab === "gh") {
+    const left = pgithub(box, term);
+    plist.appendChild(box);
+    const busy = !pRemote || pRemote.loading;
+    if (!box.childElementCount)
+      empty(busy ? "listing GitHub\u2026" : term ? "nothing matches"
+                 : pRemote.err ? "nothing listed" : "everything is cloned here already");
+    pwhere.textContent = "GitHub \u00b7 " + GH_SOURCES.join(", ") + " \u00b7 "
+      + (busy ? "listing\u2026" : left + " not cloned here")
+      + (pRemote && pRemote.err ? " \u00b7 " + pRemote.err : "");
+  } else {
+    const any = ptree(pTree.nodes, 0, box, term);
+    plist.appendChild(box);
+    if (!any) empty(term ? "nothing matches" : "no repositories under the root");
+    pwhere.textContent = shortPath(pTree.root) + " \u00b7 "
+      + pTree.repos + " repositor" + (pTree.repos === 1 ? "y" : "ies")
+      + (pTree.cut ? " (as far as it looked)" : "");
   }
-  pwhere.textContent = shortPath(pTree.root) + " \u00b7 "
-    + pTree.repos + " repositor" + (pTree.repos === 1 ? "y" : "ies")
-    + (pTree.cut ? " (as far as it looked)" : "");
   const sel = plist.querySelector(".prow.sel");
   if (sel && !pq.value) sel.scrollIntoView({ block: "nearest" });
 }
@@ -8170,6 +9914,25 @@ async function pload() {
     pmsg.textContent = "";
     pdraw();
   } catch (e) { pmsg.textContent = "could not read the tree: " + e; }
+  premote();
+}
+
+// After the tree, never before it: the listing is several calls to GitHub
+// and the folders on disk should not wait for them.
+async function premote() {
+  if (!GH_SOURCES.length || (pRemote && pRemote.loading)) return;
+  pRemote = Object.assign({ repos: [], sources: [] }, pRemote || {}, { loading: true });
+  pdraw();
+  try {
+    const r = await fetch("api/remote");
+    const j = await r.json();
+    pRemote = { repos: j.repos || [], sources: j.sources || [], err: j.err || "" };
+  } catch (e) {
+    pRemote = { repos: [], sources: (pRemote && pRemote.sources) || [],
+                err: "could not list: " + e };
+  }
+  pRemoteBy = new Map(pRemote.repos.map((r) => [r.full.toLowerCase(), r]));
+  pdraw();
 }
 
 let pTimer = 0;
@@ -8178,9 +9941,13 @@ pq.oninput = () => { clearTimeout(pTimer); pTimer = setTimeout(pdraw, 120); };
 pgo.onclick = async () => {
   if (!pSelNode && !pNew) return;
   pgo.disabled = true;
-  pmsg.textContent = pNew ? "creating\u2026" : "starting\u2026";
+  const remote = !pNew && pSelNode && pSelNode.remote;
+  pmsg.textContent = pNew ? "creating\u2026"
+                   : remote ? "cloning " + remote.full + "\u2026" : "starting\u2026";
   try {
-    const r = await fetch("api/session?path=" + encodeURIComponent(pNew ? (pSel || pRoot) : pSel)
+    const r = await fetch((remote ? "api/session?clone=" + encodeURIComponent(remote.full)
+                                  : "api/session?path="
+                                    + encodeURIComponent(pNew ? (pSel || pRoot) : pSel))
                           + "&name=" + encodeURIComponent(pname.value.trim())
                           + "&agent=" + pAgent
                           + (pNew ? "&create=1&template=" + (ptmpl.checked ? 1 : 0) : ""),
@@ -8197,6 +9964,7 @@ pgo.onclick = async () => {
 document.getElementById("new").onclick = () => {
   picker.hidden = false;
   pq.value = "";
+  pTab = ""; ptab("local");       // always opens on this machine's tree
   pSel = ""; pSelNode = null;
   pagent(pAgent);
   pnewmode(false);
@@ -8233,7 +10001,8 @@ document.getElementById("home").onclick = () => {
 </script>
 </body>
 </html>
-""".replace("__FILESICON__", files_icon(24))
+""".replace("__FILESICON__", files_icon(24)) \
+   .replace("__GHSRC__", _js([s.get("org") or s.get("user") or "" for s in REPO_SOURCES]))
 
 
 LOGS_PAGE = """<!doctype html>
@@ -8421,23 +10190,7 @@ CODEX_PAGE = """<!doctype html>
 __KATEX__
 <style>
 __INTER__
-  /* Scrollbars the way an editor does them: a thin translucent thumb over
-     the content, no track, no arrows, and a little more contrast while the
-     pointer is on it. Firefox takes the two-property form; WebKit and
-     Blink need the pseudo-elements, and the transparent border plus
-     background-clip is what insets the thumb rather than letting it touch
-     the edge. */
-  * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  ::-webkit-scrollbar { width: 11px; height: 11px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-corner { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16);
-      border-radius: 8px; border: 3px solid transparent;
-      background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.30);
-      border: 2px solid transparent; background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:active { background: rgba(255,255,255,.42);
-      border: 2px solid transparent; background-clip: content-box; }
+__SCROLLCSS__
   /* Claude's own dark palette, read off the app's stylesheet rather than
      eyeballed: gray-850 is the page, gray-800 the raised surface a person's
      turn sits on, gray-50 the text. The web font is theirs and not ours to
@@ -8671,80 +10424,7 @@ __INTER__
 // so "everything" really is everything — no scrollback limit to run past.
 
 
-// One handler for every copy button on the page, wherever the markup came
-// from: the button carries the link, so nothing has to be looked up. Plain
-// click copies the address you would send someone; shift-click copies the
-// path or URL as it is written, which is what you want for a local file.
-document.addEventListener("click", async (e) => {
-  const b = e.target.closest && e.target.closest("button.cp");
-  if (!b) return;
-  e.preventDefault();
-  e.stopPropagation();
-  let text = b.dataset.p || "";
-  if (!e.shiftKey) {
-    try { text = new URL(b.dataset.u, document.baseURI).href; }
-    catch (err) { text = b.dataset.u || text; }
-  }
-  let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; }
-  catch (err) {
-    // No clipboard permission, or an insecure context: the old way.
-    const ta = document.createElement("textarea");
-    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    try { ok = document.execCommand("copy"); } catch (e2) {}
-    ta.remove();
-  }
-  b.classList.toggle("done", ok);
-  b.textContent = ok ? "\u2713" : "\u2717";
-  setTimeout(() => { b.classList.remove("done"); b.textContent = "\u29c9"; }, 1200);
-}, true);
-
-// Typeset the maths the renderer set aside. Deliberately after the fact and
-// deliberately optional: the server sends the LaTeX source, KaTeX turns it
-// into type if it loaded, and if the CDN is unreachable — no internet on the
-// tailnet, say — the source stays on screen exactly as it was, readable.
-function typeset(root) {
-  if (!window.katex) {
-    // Say so rather than leaving raw LaTeX in the prose looking like a
-    // rendering bug: this used to fail silently whenever the library did
-    // not arrive, and "maths does not work" was indistinguishable from
-    // "maths was never attempted".
-    for (const el of (root || document).querySelectorAll(".math, .imath")) {
-      el.classList.add("noks");
-      el.title = "KaTeX did not load — showing the LaTeX source";
-    }
-    return;
-  }
-  const els = (root || document).querySelectorAll(
-    ".math:not([data-tex]), .imath:not([data-tex])");
-  for (const el of els) {
-    el.dataset.tex = "1";
-    let tex = el.textContent.trim();
-    const display = el.classList.contains("math");
-    // B is one backslash, written as an escape on purpose. These templates
-    // are Python strings: a backslash-bracket pair written literally here
-    // loses a level on the way out, and JavaScript then reads what is left
-    // as a plain bracket. So the delimiter test never matched, nothing was
-    // stripped, and KaTeX was handed the delimiters as part of the formula.
-    // It rendered that as a parse error -- in red, which on screen looks
-    // exactly like maths that was never typeset at all.
-    const B = "\\u005c";
-    for (const [open, close] of [[B + "[", B + "]"], ["$$", "$$"],
-                                 [B + "(", B + ")"]]) {
-      if (tex.startsWith(open) && tex.endsWith(close)) {
-        tex = tex.slice(open.length, -close.length).trim();
-        break;
-      }
-    }
-    try {
-      katex.render(tex, el, { displayMode: display, throwOnError: false,
-                              output: "html" });
-    } catch (e) {
-      el.dataset.tex = "err";        // leave the source visible, untouched
-    }
-  }
-}
+__COPYJS__
 
 const out = document.getElementById("out");
 const TERMOF = __TERMOF__;
@@ -8928,7 +10608,8 @@ restart();
 </body>
 </html>
 """.replace("__KATEX__", KATEX_TAGS).replace("__INTER__", INTER_CSS).replace("__HOMELINK__", home_link(18)) \
-     .replace("__STAMPJS__", STAMP_JS)
+     .replace("__STAMPJS__", STAMP_JS) \
+     .replace("__SCROLLCSS__", SCROLL_CSS).replace("__COPYJS__", COPY_JS)
 
 TERMS_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -8978,23 +10659,7 @@ TERMWRAP_PAGE = """<!doctype html>
 __KATEX__
 <style>
 __INTER__
-  /* Scrollbars the way an editor does them: a thin translucent thumb over
-     the content, no track, no arrows, and a little more contrast while the
-     pointer is on it. Firefox takes the two-property form; WebKit and
-     Blink need the pseudo-elements, and the transparent border plus
-     background-clip is what insets the thumb rather than letting it touch
-     the edge. */
-  * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
-  ::-webkit-scrollbar { width: 11px; height: 11px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-corner { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16);
-      border-radius: 8px; border: 3px solid transparent;
-      background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.30);
-      border: 2px solid transparent; background-clip: content-box; }
-  ::-webkit-scrollbar-thumb:active { background: rgba(255,255,255,.42);
-      border: 2px solid transparent; background-clip: content-box; }
+__SCROLLCSS__
   /* Claude's own dark palette, read off the app's stylesheet rather than
      eyeballed: gray-850 is the page, gray-800 the raised surface a person's
      turn sits on, gray-50 the text. The web font is theirs and not ours to
@@ -9137,6 +10802,11 @@ __INTER__
   #hist .qopt:hover { border-color: var(--c-accent); }
   #hist .qopt.picked { border-color: var(--c-accent); color: var(--c-accent); }
   #askbar { margin-bottom: .4rem; font-size: .8rem; }
+  #askbar.elsewhere #askstate { color: var(--c-clay); }
+  /* The other thread of a codex split screen: a way across, beside the name. */
+  header a.thr { font-size: .74rem; padding: .12rem .5rem; border-radius: 999px;
+                 border: 1px solid var(--c-line-strong); color: var(--c-accent);
+                 text-decoration: none; }
   #askstate { color: var(--c-muted); }
   #askbar.waiting #askstate { color: var(--c-clay); font-weight: 600; font-size: .9rem; }
   #askcmd { display: block; margin: .3rem 0; padding: .4rem .55rem; border-radius: 8px;
@@ -9474,7 +11144,7 @@ __INTER__
 </style></head><body>
 <header>
   __HOMELINK__
-  <span class="n">@__NAME__</span>
+  <span class="n">@__VIEW__</span>__THREADS__
   <button id="thist" class="tab on" type="button">web</button>
   <button id="tterm" class="tab" type="button">terminal</button>
   <button id="diag" type="button" title="terminal state / send a trace">·</button>
@@ -9617,6 +11287,13 @@ __INTER__
 // its file on the first message -- finds it later (findTranscript).
 let FILE = __FILE__;
 const KIND = __KIND__;              // "codex" for a codex terminal, else ""
+// A codex session with a side chat has a page for each thread, on the one
+// terminal. VIEW is the name this page was opened under ("x", "x-side");
+// SIDE is 0 for the main thread, 1 for the first side chat. A message says
+// which it is from, and the server types it only while that thread's panel
+// has the keyboard.
+const VIEW = "__VIEW__", SIDE = __SIDE__;
+const SAY_SIDE = SIDE ? "&side=" + SIDE : "";
 const hist = document.getElementById("hist");
 const sayForm = document.getElementById("say");
 // Messages sent from the box, shown until the transcript has them. An agent
@@ -9743,7 +11420,7 @@ let lastTotal = -1;
 
 async function findTranscript() {
   try {
-    const j = await (await fetch("api/transcript?name=" + encodeURIComponent(NAME),
+    const j = await (await fetch("api/transcript?name=" + encodeURIComponent(VIEW),
                                  { cache: "no-store" })).json();
     if (j.file) {
       FILE = j.file;
@@ -10628,80 +12305,7 @@ let traceBuf = [], traceFlush = null, traceSampler = null;
 
 
 
-// One handler for every copy button on the page, wherever the markup came
-// from: the button carries the link, so nothing has to be looked up. Plain
-// click copies the address you would send someone; shift-click copies the
-// path or URL as it is written, which is what you want for a local file.
-document.addEventListener("click", async (e) => {
-  const b = e.target.closest && e.target.closest("button.cp");
-  if (!b) return;
-  e.preventDefault();
-  e.stopPropagation();
-  let text = b.dataset.p || "";
-  if (!e.shiftKey) {
-    try { text = new URL(b.dataset.u, document.baseURI).href; }
-    catch (err) { text = b.dataset.u || text; }
-  }
-  let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; }
-  catch (err) {
-    // No clipboard permission, or an insecure context: the old way.
-    const ta = document.createElement("textarea");
-    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    try { ok = document.execCommand("copy"); } catch (e2) {}
-    ta.remove();
-  }
-  b.classList.toggle("done", ok);
-  b.textContent = ok ? "\u2713" : "\u2717";
-  setTimeout(() => { b.classList.remove("done"); b.textContent = "\u29c9"; }, 1200);
-}, true);
-
-// Typeset the maths the renderer set aside. Deliberately after the fact and
-// deliberately optional: the server sends the LaTeX source, KaTeX turns it
-// into type if it loaded, and if the CDN is unreachable — no internet on the
-// tailnet, say — the source stays on screen exactly as it was, readable.
-function typeset(root) {
-  if (!window.katex) {
-    // Say so rather than leaving raw LaTeX in the prose looking like a
-    // rendering bug: this used to fail silently whenever the library did
-    // not arrive, and "maths does not work" was indistinguishable from
-    // "maths was never attempted".
-    for (const el of (root || document).querySelectorAll(".math, .imath")) {
-      el.classList.add("noks");
-      el.title = "KaTeX did not load — showing the LaTeX source";
-    }
-    return;
-  }
-  const els = (root || document).querySelectorAll(
-    ".math:not([data-tex]), .imath:not([data-tex])");
-  for (const el of els) {
-    el.dataset.tex = "1";
-    let tex = el.textContent.trim();
-    const display = el.classList.contains("math");
-    // B is one backslash, written as an escape on purpose. These templates
-    // are Python strings: a backslash-bracket pair written literally here
-    // loses a level on the way out, and JavaScript then reads what is left
-    // as a plain bracket. So the delimiter test never matched, nothing was
-    // stripped, and KaTeX was handed the delimiters as part of the formula.
-    // It rendered that as a parse error -- in red, which on screen looks
-    // exactly like maths that was never typeset at all.
-    const B = "\\u005c";
-    for (const [open, close] of [[B + "[", B + "]"], ["$$", "$$"],
-                                 [B + "(", B + ")"]]) {
-      if (tex.startsWith(open) && tex.endsWith(close)) {
-        tex = tex.slice(open.length, -close.length).trim();
-        break;
-      }
-    }
-    try {
-      katex.render(tex, el, { displayMode: display, throwOnError: false,
-                              output: "html" });
-    } catch (e) {
-      el.dataset.tex = "err";        // leave the source visible, untouched
-    }
-  }
-}
+__COPYJS__
 
 const BUILD = "__BUILD__", NAME = "__NAME__";
 
@@ -10891,7 +12495,7 @@ goalSt.onclick = async () => {
     refreshGoal();
   };
   try {
-    const r = await fetch("api/say?name=" + encodeURIComponent(NAME), {
+    const r = await fetch("api/say?name=" + encodeURIComponent(NAME) + SAY_SIDE, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ text: "/goal " + act, images: [] }) });
     const j = await r.json();
@@ -11160,8 +12764,8 @@ function cmtCompose(box, list) {
   return lines.join(NL).trim();
 }
 cmtDraw();
-// A keyboard that inserts a picture into the box rather than pasting it
-// leaves an <img> behind. Take it out and attach it like any other.
+// A picture that arrives as an address rather than a file -- pasted as HTML,
+// its bytes inline or in a blob -- is made a file and attached like any other.
 function dataToFile(src) {
   const comma = src.indexOf(",");
   const type = src.slice(5, src.indexOf(";")) || "image/png";
@@ -11178,14 +12782,6 @@ async function adoptSrc(src) {
     }
   } catch (e) { sayNote("could not take that picture", true); }
 }
-async function adoptImages() {
-  for (const im of [...sayText.querySelectorAll("img")]) {
-    const src = im.getAttribute("src") || "";
-    im.remove();
-    adoptSrc(src);
-  }
-}
-
 // Every form a pasted picture has been seen to take: a file, an image item
 // a browser does not call a file, and HTML carrying the picture inline.
 function pastedPictures(dt) {
@@ -11364,7 +12960,7 @@ function saySubmit() {
   };
   sayChain = sayChain.then(async () => {
     try {
-      const r = await fetch("api/say?name=" + encodeURIComponent(NAME), {
+      const r = await fetch("api/say?name=" + encodeURIComponent(NAME) + SAY_SIDE, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: text, images: pics.map((p) => p.path) }) });
       const j = await r.json();
@@ -11535,6 +13131,16 @@ async function pollAsk() {
   askBar.classList.toggle("waiting", waiting);
   askState.textContent = waiting ? (a.text || "waiting for you")
                                  : (ASK_WORDS[a.state] || "");
+  // The other panel has the keyboard: say so before a message is written
+  // for a thread that would not get it. The server refuses it either way.
+  const elsewhere = !waiting && a.panel && (SIDE ? a.panel !== "side" : a.panel === "side");
+  if (elsewhere) {
+    askState.textContent = "the keyboard is on the " + (a.panel === "side" ? "side chat's" : "main")
+      + " panel \\u2014 ctrl-/ in the terminal moves it here";
+  } else if (!waiting && SIDE && !a.panel && a.kind === "codex") {
+    askState.textContent = "open the terminal tab once, so it is known which panel has the keyboard";
+  }
+  askBar.classList.toggle("elsewhere", !!elsewhere);
   askCmd.textContent = a.command || "";
   askCmd.classList.toggle("gone", !approval);
   askBtns.classList.toggle("gone", !approval);
@@ -12234,7 +13840,8 @@ setInterval(checkReader, 1500);
 </script>
 </body></html>
 """.replace("__KATEX__", KATEX_TAGS).replace("__INTER__", INTER_CSS).replace("__HOMELINK__", home_link(18)) \
-     .replace("__STAMPJS__", STAMP_JS)
+     .replace("__STAMPJS__", STAMP_JS) \
+     .replace("__SCROLLCSS__", SCROLL_CSS).replace("__COPYJS__", COPY_JS)
 
 # ---------------------------------------------------------------- app icon
 # A remote control with two signal waves coming off it — the thing this page
@@ -12723,12 +14330,22 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": "bad name"}))
                 return
             import re as _re2
+            # "<name>-side" is the side chat of <name>: the same terminal,
+            # another conversation. Everything about the session below is
+            # the session's; only the transcript, and the name shown, differ.
+            view, (n, side) = n, session_view(n)
             cmd = ""
             try:
                 cmd = (Path.home() / ".dtach" / f"{n}.cmd").read_text()
             except OSError:
                 pass
-            hist = transcript_for(n, cmd)
+            hist = view_transcript(view)
+            others = [(n, "main")] if side else []
+            for k in range(1, view_sides(n) + 1):
+                if k != side:
+                    others.append(("%s-side%s" % (n, "" if k == 1 else k), "side" + ("" if k == 1 else str(k))))
+            threads = "".join('<a class="thr" href="t?name=%s">%s</a>' % (_html.escape(v, quote=True), label)
+                              for v, label in others)
             # Where a bare file name in the terminal is resolved from: the
             # folder the session runs in.
             cwd = ""
@@ -12744,6 +14361,8 @@ class Handler(BaseHTTPRequestHandler):
                 "__ROOTDIRS__", _js([str(d) for d, _ in FILE_ROOTS])).replace(
                 "__CWD__", _js(cwd)).replace(
                 "__HOME__", _js(str(Path.home()))).replace(
+                "__VIEW__", view).replace("__SIDE__", str(side)).replace(
+                "__THREADS__", threads).replace(
                 "__NAME__", n).replace(
                 "__FILE__", _js(hist.split("file=")[1] if hist else "")).replace(
                 "__KIND__", _js("codex" if _re2.search(r"\bcodex\b", cmd)
@@ -12852,7 +14471,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     frm = None
             index = codex_files(200) + claude_files(60)
-            cwd_of = next((x["cwd"] for x in index if x["file"] == want), "")
+            cwd_of = transcript_base(want, f, index)
             md = (q.get("md") or ["1"])[0] == "1"
             conv = (q.get("conv") or ["0"])[0] == "1"
             if (q.get("all") or ["0"])[0] == "1":
@@ -12947,6 +14566,7 @@ class Handler(BaseHTTPRequestHandler):
                     "kind": "dir", "path": str(d), "name": d.name or str(d),
                     "size": "%d items" % n, "dir": str(d),
                     "crumbs": _crumbs(d), "extra": _DIR_CSS, "body": body,
+                    "session": doc_sessions(d),
                     "raw": "file?path=" + _url_q(str(d)), "rawlabel": "browse"}))
                 return
             f = safe_file(want)
@@ -12988,6 +14608,7 @@ class Handler(BaseHTTPRequestHandler):
                     "size": _size_of(size) + " · source",
                     "dir": str(f.parent), "crumbs": _crumbs(f),
                     "extra": _SRC_CSS, "body": body,
+                    "session": doc_sessions(f),
                     "raw": "file?path=" + _url_q(str(f)),
                     "rawlabel": "rendered"}))
                 return
@@ -13006,6 +14627,7 @@ class Handler(BaseHTTPRequestHandler):
                 "kind": "file", "path": str(f), "name": f.name,
                 "size": _size_of(size), "dir": str(f.parent),
                 "crumbs": _crumbs(f.parent), "extra": extra, "body": body,
+                "session": doc_sessions(f),
                 "raw": "file?raw=1&path=" + _url_q(str(f)), "rawlabel": "raw"}))
         elif self.path.startswith("/api/slots"):
             from urllib.parse import parse_qs, urlparse
@@ -13103,6 +14725,8 @@ class Handler(BaseHTTPRequestHandler):
                 "where": here, "entries": kids}))
         elif self.path.startswith("/api/repos"):
             self._send(200, json.dumps(repo_tree()))
+        elif self.path.startswith("/api/remote"):
+            self._send(200, json.dumps(remote_repos("fresh=1" in self.path)))
         elif self.path.startswith("/api/waited"):
             # How long sessions sat waiting on a person: over the last
             # `hours` (default 24), by session, and the latest waits.
@@ -13124,6 +14748,10 @@ class Handler(BaseHTTPRequestHandler):
             t.update({"hours": hours, "recent": recent[::-1],
                       "open": {p: round(time.time() - w["start"]) for p, w in _WAITING.items()}})
             self._send(200, json.dumps(t))
+        elif self.path.startswith("/api/manage"):
+            if "fresh=1" in self.path:
+                _VERS.clear()              # "check again": the version as it is now
+            self._send(200, json.dumps(manage_state()))
         elif self.path.startswith("/api/peers"):
             self._send(200, json.dumps(
                 [{"kind": k, "name": n, "session": a, "via": t}
@@ -13169,11 +14797,7 @@ class Handler(BaseHTTPRequestHandler):
             if not n or not all(c.isalnum() or c in "-_" for c in n):
                 self._send(400, json.dumps({"error": "bad name"}))
                 return
-            try:
-                cmd = (Path.home() / ".dtach" / (n + ".cmd")).read_text()
-            except OSError:
-                cmd = ""
-            ref = transcript_for(n, cmd)
+            ref = view_transcript(n)          # a side chat's page asks by its own name
             self._send(200, json.dumps({"file": ref.split("file=", 1)[1] if ref else ""}))
         elif self.path.startswith("/api/goal"):
             # The goal a codex session is working to, from its transcript's
@@ -13245,7 +14869,17 @@ class Handler(BaseHTTPRequestHandler):
             agent = (q.get("agent") or ["claude"])[0]
             path = (q.get("path") or [""])[0]
             note = ""
-            if (q.get("create") or ["0"])[0] == "1":
+            if (q.get("clone") or [""])[0]:
+                # A GitHub repository from the configured sources: cloned
+                # into src_dir, then a card as for any folder there.
+                path, err = clone_repo(q["clone"][0], (q.get("name") or [""])[0], agent)
+                if err:
+                    self._send(400, json.dumps({"error": err}))
+                    return
+                note = "cloned into %s" % path
+                if not (q.get("name") or [""])[0]:
+                    q["name"] = [Path(path).name.replace(".", "-")]
+            elif (q.get("create") or ["0"])[0] == "1":
                 # A new repository first, in path as its parent; then the
                 # card, exactly as for a folder that was already there.
                 path, err, note = new_repo(path, (q.get("name") or [""])[0], agent,
@@ -13297,7 +14931,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/reorder":
             try:
                 n = int(self.headers.get("Content-Length", 0))
-                names = (_jobj(self.rfile.read(n) or b"{}") or {}).get("names", [])
+                # A body that is not {"names": [...]} is refused, not read as
+                # an empty order: "order saved" was the answer to garbage.
+                names = (_jobj(self.rfile.read(n) or b"") or {}).get("names")
                 if not isinstance(names, list) or \
                    not all(isinstance(x, str) for x in names):
                     raise ValueError
@@ -13319,6 +14955,53 @@ class Handler(BaseHTTPRequestHandler):
             name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
             ok, msg = end_session(name)
             self._send(200 if ok else 400, json.dumps({"result" if ok else "error": msg}))
+            return
+        if self.path.startswith("/api/manage/restart"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            ok, said = manage_restart((q.get("agent") or [""])[0], (q.get("scope") or ["behind"])[0])
+            self._send(200 if ok else 409, json.dumps({"result" if ok else "error": said}))
+            return
+        if self.path.startswith("/api/rename"):
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            name, to = (q.get("name") or [""])[0], (q.get("to") or [""])[0]
+            # stop=1: the page's second answer, after "it is running" -- stop
+            # it, rename it, and bring a Claude card back. Asked first
+            # whether the name can be had at all, so nothing is stopped for
+            # a name that will be refused.
+            was_up = False
+            if (q.get("stop") or ["0"])[0] == "1":
+                _, err = rename_session(name, to, dry=True)
+                if err:
+                    self._send(400, json.dumps({"error": err}))
+                    return
+                ok, said = stop_session(name)
+                if not ok:
+                    self._send(400, json.dumps({"error": said}))
+                    return
+                was_up = said == "stopped"
+                for _ in range(40):                 # up to ~10 s for it to be down
+                    new, err = rename_session(name, to)
+                    if "is running" not in err:
+                        break
+                    time.sleep(0.25)
+                if err:
+                    err = "it was stopped, but could not be renamed: " + err
+            else:
+                new, err = rename_session(name, to)
+            if err:
+                self._send(400, json.dumps({"error": err}))
+                return
+            shown = new[len("term:"):] if new.startswith("term:") else new + SUFFIX
+            result = "renamed to @" + shown
+            if was_up and new.startswith("term:"):
+                # Not started again: a codex terminal with no conversation
+                # pinned begins a new one, and when to do that is yours.
+                result = "stopped and " + result + " -- start it when you want it back"
+            elif was_up:
+                result = "stopped, " + result + ", and started again: " + press(new)
+            self._send(200, json.dumps({"result": result, "name": new}))
             return
         if self.path.startswith("/api/fork"):
             from urllib.parse import parse_qs, urlparse
@@ -13555,6 +15238,17 @@ class Handler(BaseHTTPRequestHandler):
                     "@%s is waiting on a question in the terminal: answer it "
                     "there first, then send" % name}))
                 return
+            # A codex split screen: the message goes to the thread whose page
+            # sent it, or nowhere.
+            if kind == "codex":
+                try:
+                    side = max(0, int((parse_qs(urlparse(self.path).query).get("side") or ["0"])[0]))
+                except ValueError:
+                    side = 0
+                no = panel_refusal(name, side)
+                if no:
+                    self._send(409, json.dumps({"error": no}))
+                    return
             say_into(name, card, transport, msg, kind)
             said_log(name, text, paths)
             self._send(200, json.dumps({"result": "sent"}))

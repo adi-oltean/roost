@@ -292,6 +292,14 @@ comparison; the fonts are Inter and KaTeX's own faces, both OFL).
   same input the owner uses, and the `[forwarded by @name]` prefix is
   ordinary text that any content can contain. An agent that has been steered
   by something it read can steer another agent in your voice.
+- **A note on a file carries the file's words to an agent, as yours.** The
+  viewer's notes quote the passage you selected (400 characters at most) in
+  a message sent through `/api/say`, with its checks and no new route. A
+  file can hold text written to steer an agent -- a cloned README, something
+  left in `/tmp` -- and it goes only when you select it and press Send. Which
+  session is offered first comes from the paths `roost-watch` logs for
+  finished writes and from the sessions' folders; no conversation is read
+  for it, and it is a suggestion, shown before anything is sent.
 - **The cards believe the session records.** Status, the snippet, the history
   tab and the forwarding routes are read from the files the agents write
   under `~/.claude` and `~/.codex`. Anything running as you can put words in

@@ -23,8 +23,10 @@ chmod 700 "$S" "$S/h/.dtach"
 cp -r src/server.py src/ccmsg src/roost-guard src/roost-watch scripts/attach.sh vendor config.example.json "$S/app/"
 cat > "$S/app/config.json" <<JSON
 { "allow_logins": ["t@x"], "folders": ["roost", "notes"], "src_dir": "$S/h/src",
-  "socket": "$SOCK", "ttyd_socket": "$S/h/.dtach/t.sock" }
+  "socket": "$SOCK", "ttyd_socket": "$S/h/.dtach/t.sock",
+  "repo_sources": [{"org": "acme"}, {"user": "me"}] }
 JSON
+bash tests/fakegh.sh "$S"
 printf '{\n  "name": "roost",\n  "ports": [8444, 7690],\n  "live": true\n}\n' > "$S/h/src/demo/d.json"
 cat > "$S/h/src/demo/nested.json" <<'JSON'
 {
@@ -65,7 +67,7 @@ chmod 700 "$S/tmux"
 ln -sf "$HOME/.local/bin/dtach" "$S/bin/dtach"
 # Stub agents: a disposable instance never runs the real ones.
 for a in claude codex; do
-  printf '#!/bin/sh\necho "stub %s ready"\nexec sleep 3600\n' "$a" > "$S/bin/$a"
+  printf '#!/bin/sh\n[ "$1" = --version ] && { echo "9.9.9 (stub %s)"; exit 0; }\necho "stub %s ready"\nexec sleep 3600\n' "$a" "$a" > "$S/bin/$a"
   chmod +x "$S/bin/$a"
 done
 git -C "$S/h/src/roost" init -q

@@ -199,7 +199,7 @@ const check = (label, got, want) => {
   await p.waitForTimeout(T(400));
   check("a tap shows the card's actions", await p.evaluate((sel) =>
     [...document.querySelectorAll(sel + " .acts > button")].map((b) => b.textContent.trim()).join(","),
-    cardSel(anyCard)), "open,start,stop,fork,end");
+    cardSel(anyCard)), "open,start,stop,fork,rename,end");
   check("and opens nothing", p.context().pages().length, pagesBefore);
   await p.click("#hdr", { position: { x: 5, y: 5 } });
   await p.waitForTimeout(T(200));
@@ -385,6 +385,69 @@ const check = (label, got, want) => {
     check("and says its definition is kept", (await p.textContent("#msg")).includes("kept in ~/.roost/ended"));
   }
 
+  // --- repositories on GitHub, from the configured sources
+  await p.click("#new");
+  await p.waitForTimeout(T(1500));
+  const prow = (t) => p.evaluate((t) => {
+    const r = [...document.querySelectorAll("#plist .prow")]
+      .find((x) => x.querySelector(".nm").textContent === t);
+    return r ? { tags: [...r.querySelectorAll(".tag")].map((x) => x.textContent),
+                 sel: r.classList.contains("sel") } : null;
+  }, t);
+  const ghHead = () => p.textContent("#pwhere");
+  check("two tabs: this machine, and GitHub", await p.isVisible("#ptabs")
+        && (await p.textContent("#ptlocal")).includes("this machine")
+        && (await p.textContent("#ptgh")).includes("GitHub"));
+  check("it opens on this machine", await p.evaluate(() =>
+    document.getElementById("ptlocal").classList.contains("on")));
+  check("whose tab shows no GitHub repository", (await prow("acme/widget")) === null);
+  check("and offers a new repository", await p.isVisible("#pnew"));
+  const dots = await prow("mydots");
+  check("a clone in the tree is marked public", !!dots && dots.tags.includes("public"));
+  check("a private one in the tree is not", !(await prow("beta")).tags.includes("public"));
+  await p.click("#ptgh");
+  await p.waitForTimeout(T(300));
+  check("the GitHub tab names the sources", (await ghHead()).includes("acme, me"));
+  check("and counts what is not cloned here", (await ghHead()).includes("4 not cloned here"));
+  check("and shows no folder tree", (await prow("beta")) === null && (await prow("work")) === null);
+  check("nor the new-repository button", await p.isHidden("#pnew"));
+  check("its button says what it will do", await p.textContent("#pgo"), "choose one to clone");
+  const site = await prow("acme/site.io"), widget = await prow("acme/widget");
+  check("it lists them", !!site && !!widget);
+  check("a public repository is marked public", !!site && site.tags.includes("public"));
+  check("a private one carries no mark", !!widget && widget.tags.length === 0);
+  check("an archived one says so", ((await prow("acme/old")) || { tags: [] }).tags.includes("archived"));
+  check("one already on disk is not offered again", (await prow("me/dots")) === null);
+  await p.fill("#pq", "widget");
+  await p.waitForTimeout(T(500));
+  check("search finds it on GitHub", !!(await prow("acme/widget")));
+  check("and only what matches", (await prow("acme/site.io")) === null);
+  await p.fill("#pq", "");
+  await p.waitForTimeout(T(400));
+  await p.evaluate(() => [...document.querySelectorAll("#plist .prow")]
+    .find((x) => x.querySelector(".nm").textContent === "acme/site.io").click());
+  await p.waitForTimeout(T(300));
+  check("choosing one names the card, as a card name may be", await p.inputValue("#pname"), "site-io");
+  check("and the action says it will clone",
+        await p.textContent("#pgo"), "clone acme/site.io, start Claude Code");
+  await p.click("#pgo");
+  await p.waitForTimeout(T(3000));
+  check("picker closed after cloning", await p.isHidden("#picker"));
+  check("the clone has a card", await p.evaluate(() =>
+    [...document.querySelectorAll("#list .row")].some((r) => r.dataset.name === "site-io")));
+  await p.click("#new");
+  await p.waitForTimeout(T(1500));
+  check("reopened, it is back on this machine", await p.evaluate(() =>
+    document.getElementById("ptlocal").classList.contains("on")) && await p.isVisible("#pnew"));
+  check("cloned, it is in the tree", !!(await prow("site.io")));
+  check("and marked public there", ((await prow("site.io")) || { tags: [] }).tags.includes("public"));
+  await p.click("#ptgh");
+  await p.waitForTimeout(T(300));
+  check("and no longer offered from GitHub", (await ghHead()).includes("3 not cloned here")
+        && (await prow("acme/site.io")) === null);
+  await p.click("#pclose");
+  await p.waitForTimeout(T(300));
+
   // --- a new repository, from the same picker
   await p.click("#new");
   await p.waitForTimeout(T(700));
@@ -415,6 +478,129 @@ const check = (label, got, want) => {
   check("picker closed after creating", await p.isHidden("#picker"));
   check("the new repository has a card", await p.evaluate(() =>
     [...document.querySelectorAll("#list .row")].some((r) => r.dataset.name === "newproj")));
+
+  // --- management, behind the cog: installed versions, who is behind, and a
+  // restart that asks first. The panel is first opened on the real server;
+  // then its answers are given here, to show sessions behind and a run in
+  // progress -- tests/manage_unit.py and tests/test.sh cover what the
+  // server does with the request.
+  check("a cog is the last thing in the header", await p.evaluate(() =>
+    document.querySelector("#hdr").lastElementChild.id), "cog");
+  await p.click("#cog");
+  await p.waitForTimeout(T(2500));
+  check("it opens a panel naming both agents", await p.evaluate(() =>
+    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Claude Code,codex");
+  check("with the version of each that is installed", await p.evaluate(() =>
+    [...document.querySelectorAll("#manage .ver b")].map((b) => b.textContent).join(",")), "9.9.9,9.9.9");
+  await p.click("#cog");
+  check("and closes again", await p.isHidden("#manage"));
+  const mgPosts = [];
+  let mgJob = { agent: "", scope: "", running: false, rows: [], at: 0 };
+  const mgState = () => ({
+    claude: { installed: "2.1.354", sessions: [
+      { name: "a", label: "a2", running: true, version: "2.1.333", doing: "idle", behind: true },
+      { name: "b", label: "b2", running: true, version: "2.1.354", doing: "idle", behind: false },
+      { name: "c", label: "c2", running: false, version: "", doing: "", behind: false }] },
+    codex: { installed: "0.175.0", sessions: [
+      { name: "term:x", label: "x", running: true, version: "", doing: "", behind: false }] },
+    job: mgJob });
+  await p.route("**/api/manage**", async (route) => {
+    if (route.request().method() === "POST") {
+      mgPosts.push(new URL(route.request().url()).search);
+      mgJob = { agent: "claude", scope: "behind", running: true, rows: [{ name: "a2", result: "restarted, now on 2.1.354" }], at: 1 };
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "started" }) });
+    } else await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(mgState()) });
+  });
+  await p.click("#cog");
+  await p.waitForTimeout(T(800));
+  const agText = (a) => p.evaluate((a) => document.querySelector('#manage .ag[data-agent="' + a + '"]').textContent, a);
+  check("it counts who is running and who is on an older version",
+        (await agText("claude")).includes("installed 2.1.354 · 2 running, 1 on an older version"));
+  check("and names them, with the version they are on", (await agText("claude")).includes("older: @a2 (2.1.333)"));
+  check("with nobody behind, there is nothing to restart for that", await p.evaluate(() =>
+    document.querySelector('#manage .ag[data-agent="codex"] button[data-scope="behind"]').disabled
+    && !document.querySelector('#manage .ag[data-agent="codex"] button[data-scope="all"]').disabled));
+  const behindBtn = '#manage .ag[data-agent="claude"] button[data-scope="behind"]';
+  await p.click(behindBtn);
+  await p.waitForTimeout(T(200));
+  check("the first tap on a restart only asks", ((await p.textContent(behindBtn)).trim().endsWith("?")) && mgPosts.length === 0);
+  await p.click(behindBtn);
+  await p.waitForTimeout(T(800));
+  check("the second asks the server for it: that agent, those behind", mgPosts.join(), "?agent=claude&scope=behind");
+  check("while it runs, the panel says what has been done so far, and that it is going on",
+        (await agText("claude")).includes("@a2restarted, now on 2.1.354") && (await agText("claude")).includes("restarting…"));
+  check("and offers no second restart meanwhile", await p.evaluate(() =>
+    [...document.querySelectorAll("#manage .btns button")].every((b) => b.disabled)));
+  mgJob = { agent: "claude", scope: "behind", running: false, at: 1,
+            rows: [{ name: "a2", result: "restarted, now on 2.1.354" }, { name: "b2", result: "skipped: already on 2.1.354" }] };
+  await p.waitForTimeout(T(3200));
+  check("when it finishes, every session is answered for and the buttons are back",
+        (await agText("claude")).includes("@b2skipped: already on 2.1.354") && !(await agText("claude")).includes("restarting…")
+        && await p.evaluate(() => !document.querySelector('#manage .ag[data-agent="claude"] button[data-scope="all"]').disabled));
+  await p.unroute("**/api/manage**");
+  await p.click("#cog");
+
+  // --- rename: a card under another name. Asked in place of the buttons;
+  // refused, with the reason, while the session runs; taken once stopped.
+  const hasCard = (n) => p.evaluate((n) => !!document.querySelector('#list .sess[data-name="' + n + '"]'), n);
+  const openActs = async (n) => {
+    await p.click("#hdr", { position: { x: 5, y: 5 } });
+    await p.waitForTimeout(T(200));
+    await p.click(cardSel(n) + " .name");
+    await p.waitForTimeout(T(300));
+  };
+  await openActs("newproj");
+  await p.click(cardSel("newproj") + " .acts .rename");
+  await p.waitForTimeout(T(200));
+  check("rename asks for the name, with the present one in the box, selected",
+        await p.evaluate(() => {
+          const i = document.querySelector("#list .acts input.newname");
+          return !!i && i.value === "newproj" && document.activeElement === i
+            && i.selectionStart === 0 && i.selectionEnd === i.value.length;
+        }));
+  await p.fill("#list .acts input.newname", "proj-two");
+  await p.keyboard.press("Enter");
+  await p.waitForTimeout(T(1200));
+  // Said beside the box: in the line at the top of the page only, a refusal
+  // read as a button that had done nothing.
+  const why = async () => (await p.textContent("#list .acts .why")).trim();
+  check("a running session is not renamed at once: the reason is beside the box",
+        (await why()).includes("it is running") && await p.isVisible("#list .acts .why")
+        && await hasCard("newproj") && !(await hasCard("proj-two")));
+  check("and the button now asks whether to stop it for that",
+        (await p.textContent("#list .acts button.agent")).trim(), "stop & rename");
+  check("the box stays, with what was typed", await p.inputValue("#list .acts input.newname"), "proj-two");
+  await p.click('#list .acts button[title="back"]');
+  await p.waitForTimeout(T(200));
+  check("back puts the card's actions back, and stops nothing", await p.evaluate((sel) =>
+    [...document.querySelectorAll(sel + " .acts > button")].map((b) => b.textContent.trim()).join(","),
+    cardSel("newproj")), "open,start,stop,fork,rename,end");
+  await p.click(cardSel("newproj") + " .acts .rename");
+  await p.waitForTimeout(T(200));
+  await p.fill("#list .acts input.newname", "not a name!");
+  await p.click("#list .acts button.agent");
+  await p.waitForTimeout(T(1000));
+  check("a name that is not letters, digits, - and _ is refused, beside the box",
+        (await why()).includes("letters, digits") && await hasCard("newproj"));
+  await p.fill("#list .acts input.newname", "beta");
+  await p.click("#list .acts button.agent");
+  await p.waitForTimeout(T(1000));
+  check("as is another card's name", (await why()).includes("already a card called beta"));
+  const placeBefore = await p.evaluate(() => [...document.querySelectorAll("#list .row")].findIndex((r) => r.dataset.name === "newproj"));
+  await p.fill("#list .acts input.newname", "proj-two");
+  await p.click("#list .acts button.agent");
+  await p.waitForTimeout(T(1000));
+  check("a good name, and it says the session is running", (await why()).includes("it is running"));
+  check("with the box still holding the keyboard, for a second Enter", await p.evaluate(() =>
+    document.activeElement === document.querySelector("#list .acts input.newname")));
+  await p.keyboard.press("Enter");
+  await p.waitForTimeout(T(6000));
+  check("a second Enter stops it, renames it and starts it again",
+        (await p.textContent("#msg")).includes("renamed to @proj-two") && (await p.textContent("#msg")).includes("started again")
+        && await hasCard("proj-two") && !(await hasCard("newproj")));
+  check("and keeps its place on the dashboard",
+        await p.evaluate(() => [...document.querySelectorAll("#list .row")].findIndex((r) => r.dataset.name === "proj-two")),
+        placeBefore);
 
   // --- raw / rendered toggle on a json file
   await p.goto(BASE + "/file?path=" + encodeURIComponent(DEMO + "/d.json"));
@@ -1330,6 +1516,142 @@ const check = (label, got, want) => {
   check("lean keywords coloured", lean.kw > 0);
   check("lean comments coloured", lean.cm > 0);
   check("lean tactics coloured", lean.bi > 0);
+
+  // --- notes on a file. Select a passage of a document, say what is wanted,
+  // and send the notes to a session: by default the one the server names for
+  // the file, or another picked from those running. The session list, the
+  // file's session and the send are answered here, so this is the page alone;
+  // tests/docsess_unit.py covers which session the server names, and
+  // tests/say_e2e.py what a session is then typed.
+  // On a page of its own: the refusal below is a 409, which the browser
+  // logs as an error, and the first page's log is read at the end.
+  const NOTE = DEMO + "/n.md";
+  const fsaid = [];
+  { const p = await newPage(b);
+  await p.route("**/api/peers", (route) => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify(["other", "writer", "mate"].map((n) => ({ kind: "codex", name: n, session: "", via: "dtach" }))) }));
+  await p.route("**/api/doc?**", async (route) => {
+    const r = await route.fetch();
+    const j = await r.json();
+    if (j.kind === "file") {
+      j.session = j.path === NOTE ? { default: "writer", why: "wrote this file", here: ["mate", "writer"] }
+                                  : { default: "", why: "", here: [] };
+    }
+    await route.fulfill({ response: r, json: j });
+  });
+  await p.route("**/api/say?**", async (route) => {
+    fsaid.push({ name: new URL(route.request().url()).searchParams.get("name"),
+                 body: JSON.parse(route.request().postData() || "{}") });
+    const no = fsaid.length === 1;
+    await route.fulfill({ status: no ? 409 : 200, contentType: "application/json",
+      body: JSON.stringify(no ? { error: "@writer is waiting on a question in the terminal" }
+                              : { result: "sent" }) });
+  });
+  await p.goto(BASE + "/file?path=" + encodeURIComponent(NOTE));
+  await p.waitForTimeout(T(1200));
+  await p.evaluate(() => { try { localStorage.setItem("roost.tree", "0"); } catch (e) {}
+                           document.body.classList.remove("tree"); });
+  check("the server says where a note on this file would go", await p.evaluate(() =>
+    typeof SESSION === "object" && !!SESSION && typeof SESSION.default === "string" && Array.isArray(SESSION.here)));
+  if (!(await p.locator("#cmtbar").count())) {
+    check("the file viewer takes notes", false);
+  } else {
+    await p.evaluate((path) => loadDoc(path, false), NOTE);     // with the session answered above
+    await p.waitForTimeout(T(1000));
+    const fsel = async (text) => {
+      await p.evaluate((text) => {
+        const el = [...document.querySelectorAll("main p")].find((e) => e.textContent.includes(text));
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      }, text);
+      await p.waitForTimeout(T(500));
+      return p.isVisible("#cmtbar");
+    };
+    const fact = async (k) => { await p.click('#cmtbar button[data-k="' + k + '"]'); await p.waitForTimeout(T(250)); };
+    const fnotes = () => p.locator("#cmtlist .cmt").count();
+    const offeredF = await fsel("orbit decays");
+    check("selecting a passage of a document offers the actions", offeredF);
+    check("the same five as on a conversation", await p.evaluate(() =>
+      [...document.querySelectorAll("#cmtbar button")].filter((b) => !b.classList.contains("gone"))
+        .map((b) => b.textContent.trim()).join(",")), "Ask,Explain,Expand,Fix,Mark ▾");
+    check(DEVICE === "phone" ? "across the foot on a phone" : "beside the passage on a desktop",
+          await p.evaluate(() => document.getElementById("cmtbar").classList.contains("low")),
+          DEVICE === "phone");
+    if (offeredF) await fact("ask");
+    check("Ask opens a box quoting the passage, cursor in it", await p.evaluate(() =>
+      document.getElementById("cmtq").textContent.trim() === "The orbit decays because of drag."
+      && document.activeElement === document.getElementById("cmttext")));
+    await p.fill("#cmttext", "why drag?");
+    await p.click("#cmtadd");
+    await p.waitForTimeout(T(200));
+    if (await fsel("500 km")) await fact("explain");
+    await p.click("#cmtadd");
+    await p.waitForTimeout(T(400));
+    check("two notes waiting", (await p.textContent("#cmtsend")).trim(), "Send 2 notes");
+    const place = await p.evaluate(() => {
+      const c = document.getElementById("cmts").getBoundingClientRect();
+      const m = document.querySelector("main").getBoundingClientRect();
+      return { beside: c.left >= m.right - 1 && c.width > 200,
+               foot: Math.abs(c.bottom - window.innerHeight) <= 1 && c.left <= 1,
+               fixed: getComputedStyle(document.getElementById("cmts")).position === "fixed" };
+    });
+    if (DEVICE === "phone") check("on a phone, a sheet over the foot of the document", place.fixed && place.foot);
+    else check("on a desktop, a column beside the document", !place.fixed && place.beside);
+    check("offered to the session that wrote the file", await p.inputValue("#cmtto"), "writer");
+    check("and says why", (await p.textContent("#cmtwhy")).trim(), "@writer wrote this file");
+    check("the others running can be picked: its folder's first", await p.evaluate(() =>
+      [...document.getElementById("cmtto").options].filter((o) => o.value).map((o) => o.value).join(",")),
+      "writer,mate,other");
+    await p.click("#cmtsend");
+    await p.waitForTimeout(T(1200));
+    check("refused, the notes stay", await fnotes(), 2);
+    check("with the reason", (await p.textContent("#cmtmsg")).includes("waiting on a question"));
+    await p.selectOption("#cmtto", "other");
+    await p.waitForTimeout(T(200));
+    check("another session picked: no claim about it", (await p.textContent("#cmtwhy")).trim(), "");
+    await p.click("#cmtsend");
+    await p.waitForTimeout(T(1200));
+    const last = fsaid[fsaid.length - 1] || { body: {} };
+    check("sent to the one picked", last.name, "other");
+    const wantBody = "Notes on " + NOTE + " -- please deal with each:\n\n"
+      + "1. Question about: “The orbit decays because of drag.”\n   why drag?\n\n"
+      + "2. Explain this: “We pick 500 km for margin.”";
+    check("as one message naming the file, each passage and what is asked"
+          + (last.body.text === wantBody ? "" : " -- got " + JSON.stringify(last.body)),
+          last.body.text === wantBody && Object.keys(last.body).join(",") === "text");
+    check("sent, the notes are gone", await fnotes(), 0);
+    check("and it says where they went, with a way there", await p.evaluate(() => {
+      const m = document.getElementById("cmtmsg"), a = m.querySelector("a");
+      return m.textContent.startsWith("sent to @other") && !!a && a.getAttribute("href") === "t?name=other";
+    }));
+    // Notes belong to their file: another document has its own, and none.
+    if (await fsel("orbit decays")) await fact("fix");
+    await p.click("#cmtadd");
+    await p.waitForTimeout(T(300));
+    await p.evaluate((path) => loadDoc(path, false), DEMO + "/d.json");
+    await p.waitForTimeout(T(1000));
+    check("another document does not show this one's notes", await fnotes(), 0);
+    await p.evaluate(() => {
+      const r = document.createRange();
+      r.selectNodeContents(document.querySelector("main"));
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    });
+    await p.waitForTimeout(T(500));
+    await fact("explain");
+    await p.click("#cmtadd");
+    await p.waitForTimeout(T(400));
+    check("a file no session has: nothing chosen, nothing to send",
+          await p.evaluate(() => document.getElementById("cmtto").value === ""
+                                 && document.getElementById("cmtsend").disabled));
+    await p.click("#cmtlist .cmt .x");
+    await p.evaluate((path) => loadDoc(path, false), NOTE);
+    await p.waitForTimeout(T(1000));
+    check("back on the first, its note is still there", await fnotes(), 1);
+    await p.click("#cmtlist .cmt .x");
+    check("sends made: the refused one and the one that went", fsaid.length, 2);
+  }
+  await p.close(); }
 
   // Empty and untouched, the box is one line tall and as tall as Send,
   // whichever tab the page was opened on: sized while hidden, it was 2px

@@ -44,6 +44,38 @@ def rotate():
         pass
 
 
+MAX_FILES = 8                      # per line; a patch touching more is rare
+PATCH_HEADS = ("*** Add File: ", "*** Update File: ", "*** Move to: ")
+
+
+def written(tool, ti, cmd, cwd):
+    """The files a writing tool names -- their paths and nothing else.
+
+    A note made on a document in the file viewer goes, by default, to the
+    session that wrote it, and where two sessions share a folder nothing but
+    this says which of them that was. Claude Code names the file in
+    `file_path`; codex's apply_patch names each in a header line of the patch
+    it carries as its command. Relative ones are taken from the event's
+    folder. No content is kept: the patch body is in `cmd` only as far as
+    that field already went."""
+    paths = []
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        paths.append(ti.get("file_path") or ti.get("notebook_path") or "")
+    elif tool == "apply_patch":
+        for ln in str(cmd).splitlines():
+            for head in PATCH_HEADS:
+                if ln.startswith(head):
+                    paths.append(ln[len(head):].strip())
+    out = []
+    for p in paths:
+        if not isinstance(p, str) or not p or "\x00" in p:
+            continue
+        p = os.path.normpath(os.path.join(cwd or "/", p))[:400]
+        if p not in out:
+            out.append(p)
+    return out[:MAX_FILES]
+
+
 def record(data):
     """One line per event: what happened, to which session, and — the point
     of the exercise — which command it is about."""
@@ -62,6 +94,9 @@ def record(data):
                   or data.get("id") or "")[:64],
         "cmd": str(cmd)[:400],
     }
+    files = written(rec["tool"], ti, cmd, rec["cwd"])
+    if files:
+        rec["files"] = files
     # Which roost session this is. The hook runs inside the agent's process
     # tree, so it inherits the ROOST_NAME the session was started with, and
     # the event carries the agent's current session id: together they tie a
@@ -144,7 +179,37 @@ def selftest():
         r = record(s)
         print("  %-14s %-6s %-8s %s" % (r["event"], r["tool"], r["id"], r["cmd"][:34]))
     print("  (nothing written: --test only shows what a line would hold)")
-    return 0
+
+    # Which files a call wrote. Each case fails if its tool's shape stops
+    # being read: the viewer would then offer a folder's first session for a
+    # file its second one wrote.
+    patch = ("*** Begin Patch\n*** Update File: /w/a.md\n@@\n-x\n+y\n"
+             "*** Add File: notes/b.md\n+z\n*** Update File: /w/a.md\n"
+             "*** Delete File: old.md\n*** End Patch")
+    cases = [
+        ("Write names its file", "Write", {"file_path": "/w/a.md", "content": "secret"}, ["/w/a.md"]),
+        ("Edit, a relative path", "Edit", {"file_path": "docs/x.md"}, ["/w/docs/x.md"]),
+        ("apply_patch: each file once, deletions not", "apply_patch", {"command": patch},
+         ["/w/a.md", "/w/notes/b.md"]),
+        ("apply_patch as argv", "apply_patch", {"command": ["apply_patch", patch]},
+         ["/w/a.md", "/w/notes/b.md"]),
+        ("Bash names none", "Bash", {"command": "echo '*** Add File: x' > y"}, None),
+        ("Read names none", "Read", {"file_path": "/w/a.md"}, None),
+        ("no more than the cap", "apply_patch",
+         {"command": "\n".join("*** Add File: f%d" % i for i in range(20))},
+         ["/w/f%d" % i for i in range(MAX_FILES)]),
+    ]
+    bad = 0
+    for label, tool, ti, want in cases:
+        r = record({"hook_event_name": "PostToolUse", "cwd": "/w",
+                    "tool_name": tool, "tool_input": ti})
+        got = r.get("files")
+        ok = got == want and "secret" not in json.dumps(r)
+        bad += not ok
+        print("  %-5s %-44s %s" % ("ok" if ok else "FAIL", label,
+                                   "" if ok else "got %r want %r" % (got, want)))
+    print("  %d case%s, %d failed" % (len(cases), "" if len(cases) == 1 else "s", bad))
+    return 1 if bad else 0
 
 
 INSTALL = """\

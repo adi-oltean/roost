@@ -29,15 +29,33 @@ U="https://$HOST:8444"
 # long wait on each: the first page builds every card's status cold -- 8s on
 # a quiet copy, past 15s on the live machine with every session busy -- and
 # a 15s limit called that a failed deploy twice.
+C() { curl -s "$@"; }
 for _ in 1 2 3 4 5; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 45 "$U/")
+  code=$(C -o /dev/null -w '%{http_code}' --max-time 45 "$U/")
   [ "$code" = 200 ] && break
+  # A machine that is tagged in the tailnet has no login of its own: serve
+  # stamps none on what it sends, and the server refuses it -- as it should
+  # ("no Tailscale identity"), and as every deploy from here then failed,
+  # with the server running perfectly. That refusal still proves serve
+  # reaches the new server; the rest is asked over the socket, with the
+  # login the config allows, and this says so.
+  if [ "$code" = 403 ] && C --max-time 20 "$U/" | grep -q "no Tailscale identity"; then
+    LOGIN=$(python3 -c 'import json;print(json.load(open("roost-config/config.json"))["allow_logins"][0])' 2>/dev/null \
+            || python3 -c 'import json;print(json.load(open("config.json"))["allow_logins"][0])')
+    echo "serve reaches the server, which refuses this machine: it is tagged, and has no login"
+    echo "checking over the socket instead (serve's own path is not checked past that refusal)"
+    U="http://roost"
+    C() { curl -s --unix-socket "$HOME/.roost/roost.sock" -H "Tailscale-User-Login: $LOGIN" \
+               -H "X-Forwarded-Host: $HOST:8444" "$@"; }
+    code=$(C -o /dev/null -w '%{http_code}' --max-time 45 "$U/")
+    break
+  fi
   sleep 2
 done
 echo "dashboard: $code"
-cards=$(curl -s --max-time 15 "$U/api/status" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d), "cards,", sum(1 for s in d if s["rc"]), "with remote control")')
+cards=$(C --max-time 15 "$U/api/status" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d), "cards,", sum(1 for s in d if s["rc"]), "with remote control")')
 echo "status: $cards"
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$U/file?tree=1")
+code=$(C -o /dev/null -w '%{http_code}' --max-time 15 "$U/file?tree=1")
 echo "files view: $code"
 [ "$code" = 200 ] || exit 1
 # The live sessions, checked against what docs/requirements.md asks: the

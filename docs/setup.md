@@ -129,6 +129,7 @@ Keys beginning with `_` in the template are notes; the server strips them.
 | `fallback_model` | model for a session with nothing to resume |
 | `claude_md_template` | the repository a new one may start from (default `~/src/claude-md-template`) |
 | `clone_base`, `clone_urls` | where a missing folder is cloned from |
+| `repo_sources` | GitHub orgs and users the **+** picker offers to clone from, e.g. `[{"org": "your-org"}, {"user": "your-login"}]`; listed through `gh`, which must be logged in. Public repositories are marked |
 | `file_roots` | override the viewer's roots |
 | `card_order`, `favorites` | written by the page; do not hand-edit while it runs |
 

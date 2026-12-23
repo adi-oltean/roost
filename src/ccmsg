@@ -202,7 +202,7 @@ def dtach_sessions():
     claude is a Claude session, whatever the socket is called. Without this
     every migrated session was announced as codex, and "claude:<name>" would
     not resolve to the thing it names."""
-    out = []
+    out, tree = [], None
     try:
         files = sorted(DTACH.glob("*.cmd"))
     except OSError:
@@ -225,28 +225,62 @@ def dtach_sessions():
             continue                  # not an agent: a message would be a command
         if not _agent_under(DTACH / n):
             continue                  # the agent has exited; a shell may be left
-        out.append((kind, n, _alias_for(cmd) if kind == "claude" else "", "dtach"))
+        alias = ""
+        if kind == "claude":
+            tree = tree or _proc_tree()
+            alias = _alias_for(DTACH / n, tree)
+        out.append((kind, n, alias, "dtach"))
     return out
 
-def _alias_for(cmd):
-    """The Claude session name for a launcher, via the folder it cd's to."""
-    m = re.search(r"cd\s+(\S+)", cmd)
-    if not m:
-        return ""
-    try:
-        want = str(Path(m.group(1).replace("~", str(Path.home()))).resolve())
-    except (OSError, ValueError, RuntimeError):
-        return ""
-    for rec in (Path.home() / ".claude" / "sessions").glob("*.json"):
-        d = _record(rec)
-        if d is None:
+
+def _proc_tree():
+    """({parent: [children]}, {socket: its dtach master}), read once: the
+    listing asks about every session, and /proc is the same for all."""
+    kids, masters = {}, {}
+    for d in Path("/proc").iterdir():
+        if not d.name.isdigit():
             continue
-        if (d.get("cwd") or "") == want:
-            try:
-                os.stat("/proc/%s" % d.get("pid"))
-            except OSError:
-                continue
-            return d.get("name") or ""
+        info = _proc(d.name)
+        if not info:
+            continue
+        _, argv, ppid, _ = info
+        kids.setdefault(ppid, []).append(d.name)
+        if len(argv) > 2 and argv[0].endswith("dtach") and argv[1] == "-n":
+            masters[argv[2]] = d.name
+    return kids, masters
+
+
+def _dtach_pids(sock, tree=None):
+    """Every process below the `dtach -n <sock>` master."""
+    kids, masters = tree or _proc_tree()
+    master = masters.get(str(sock))
+    out, todo = set(), [master] if master else []
+    while todo:
+        for pid in kids.get(todo.pop(), []):
+            if pid not in out:
+                out.add(pid)
+                todo.append(pid)
+    return out
+
+
+def _alias_for(sock, tree=None):
+    """The name Claude Code gives the session running under this socket."""
+    return _alias_from(_dtach_pids(sock, tree), Path.home() / ".claude" / "sessions")
+
+
+def _alias_from(pids, records):
+    """The name in the session record of one of these processes, or "".
+
+    By process, not by folder. It was "the first live record whose cwd is
+    the folder the launcher cd's to", and a record's cwd is wherever that
+    agent is now: another card's agent had changed into this card's folder,
+    so this card was given the other one's name as its alias -- and a
+    forward to that other card, picked from the list by its own name, was
+    refused as ambiguous between the two."""
+    for pid in sorted(pids, key=lambda p: int(p) if str(p).isdigit() else 0):
+        d = _record(records / ("%s.json" % pid))
+        if d is not None and d.get("name"):
+            return d["name"]
     return ""
 
 
@@ -294,6 +328,15 @@ def resolve(want):
                  or (t[3] == "tmux" and SUFFIX and t[1] == want + SUFFIX))]
     if not hits:
         return None, "no session called %r" % want
+    # A session's own name outranks another's alias. The dashboard's lists
+    # hand over names, and one picked there must reach that session whatever
+    # some other session happens to be called on the side. Two sessions that
+    # share the name itself -- a Claude card and a codex terminal -- are
+    # still two, and still refused.
+    named = [h for h in hits if h[1] == want
+             or (h[3] == "tmux" and SUFFIX and h[1] == want + SUFFIX)]
+    if named:
+        hits = named
     if len(hits) > 1:
         return None, ("%r is ambiguous: %s — prefix it, e.g. %s"
                       % (want, ", ".join("%s:%s" % (h[0], h[1]) for h in hits),

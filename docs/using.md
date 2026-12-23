@@ -19,7 +19,11 @@ which brings the list back up to date without leaving the page; **+**, which
 opens a tree of the repositories under your root and starts a session in the
 one you pick, as Claude Code or as codex — or creates a new repository in any
 folder of it, optionally starting from a CLAUDE.md template
-(`claude_md_template` in the config); and the **files** icon, which opens
+(`claude_md_template` in the config). With `repo_sources` set, a second
+tab, **clone from GitHub**, lists those repositories not yet on this
+machine; choosing one clones it into the root first. Public repositories
+are marked `public` in both tabs, so you know before you work in one that
+it is out in the world. And the **files** icon, which opens
 the file viewer in a tab of its own.
 
 The interface is built for a thumb first: cards are tap targets, a card is
@@ -102,6 +106,30 @@ model, and whether a remote-control bridge exists. The snippet under each card
 is the session's last answer, read from its transcript. Nothing is ever typed
 into a session except by your explicit tap, so watching costs no tokens.
 
+### Updates and restarts: the cog
+
+An update of Claude Code or codex replaces the program on disk; a session
+already running keeps the version it started with until it is restarted.
+The **cog** at the right of the header shows, for each agent, the version
+installed, how many sessions are running and which are on something older,
+with **restart the N on an older version** and **restart all**. Both ask
+first (a second tap confirms), run one session after another, and list for
+every session what was done or why it was left:
+
+- only an **idle** session is restarted — one that is working, or waiting on
+  a question, is skipped;
+- a Claude card comes back on the conversation it was in: one defined as
+  `claude --continue` is pinned to its conversation first, since
+  `--continue` takes whichever is newest for the folder;
+- a card found sitting in *another* card's conversation is left for you;
+- a codex terminal is pinned to the thread it is on (`codex resume <id>`),
+  since a bare `codex` begins a new conversation. A codex session's version
+  is not recorded per process, so "older" there means started before the
+  installed program was last changed.
+
+**check again** re-reads the installed versions. The cog does not install
+updates; run `claude update` (or codex's own updater) first.
+
 ### Names
 
 Every session has an `@name` — the one on its card, beside a chip saying
@@ -110,6 +138,15 @@ name per-machine (`roost2`, `work2` on a machine with suffix `2`), so two
 machines' pages are distinguishable and `/rc` names do not collide. Folder
 names are never suffixed; the card label and the dtach socket both carry it
 (the folder `roost` gets `~/.dtach/roost2`).
+
+**Renaming.** Tap a card, then **rename**: type the new name and confirm. The
+card keeps its folder, its conversation and its place. A running session has
+to be stopped for it — it was started under the old name — so the page says
+"it is running" beside the box and the button becomes **stop & rename**: a
+second tap stops it, renames it and, for a Claude card, starts it again on
+the same conversation. A codex terminal is left stopped, since starting one
+with no conversation pinned begins a new one. Type the name without the
+machine's suffix: `zeta-cc` shows as `zeta-cc2` on a machine with suffix `2`.
 
 ### Reordering
 
@@ -143,6 +180,19 @@ reload.
   your messages at its right edge. The three widths of the file viewer —
   reader, wider, full — are at the right of the bar (not on a phone, where
   they are all the same), and the choice is shared with the viewer.
+- **One conversation, however codex files it.** codex starts a new thread,
+  in a new file, for a `/btw` side chat and whenever a safety check stops a
+  turn and it is retried reworded. The page shows the conversation through
+  those forks, as the terminal does, with a line where codex changed thread;
+  a side chat is not followed. (With **tool calls** ticked a forked thread
+  still shows only its own records.)
+- **A codex split screen is two pages.** With a side chat open, the session's
+  page is the main thread and `…-side` beside its name opens the side chat's
+  (`-side2` for a second), each with a link to the other. Both are the one
+  terminal, so a message goes only to the thread whose panel has the
+  keyboard: the line above the box says when it is on the other panel, and
+  **ctrl-/** in the terminal moves it. The side's page needs the terminal
+  tab to have been open once, to have seen which panel that is.
 - **Tool calls and their output start shut**, showing their first line and
   size. The cog holds **detailed** (headers and borders), **tool calls** (show
   the noise) and **render as .md**; with detailed on, `expand all`,
@@ -204,6 +254,17 @@ else).
 - **Hover a row** for its path, age, size, session, git root, branch, worktree
   and whether it is untracked, ignored, committed or pushed.
 - **⇄ find** puts the tree back around the document you are reading.
+- **Notes for a session.** Select a passage and choose **Ask**, **Explain**,
+  **Expand**, **Fix** or **Mark** (incorrect, needs fixing), as in a
+  session's web tab; add a line if you want. The notes collect beside the
+  document — on a phone, in a sheet over its foot — and stay with the file on
+  that device until sent. **Send** delivers them as one message, naming the
+  file and quoting each passage, to the session in the "send to" list:
+  offered first is the session that last wrote the file, or else one working
+  in its folder, and any other running session can be picked. It arrives
+  exactly as if typed in that session's message box, and shows there as your
+  message. A session with no agent running, or stopped on a question, refuses
+  it and the notes are kept.
 
 What may be served is decided in one place, and that is the security-relevant
 part: see [`SECURITY.md`](../SECURITY.md).
