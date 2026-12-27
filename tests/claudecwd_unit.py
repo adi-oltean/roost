@@ -84,5 +84,37 @@ html, _ = m.codex_html(conv, 10, 0, None, True, str(began), True)
 check("(control) against the folder it began in, it is not",
       "worktree%2FNOTES.md" in html, False)
 
+# Where a transcript is, is looked for once. The search reads every project
+# folder; done per record per request, it was what the first minute after a
+# restart was spent in.
+class Counting(type(m.CLAUDE_PROJECTS)):
+    looks = 0
+
+    def glob(self, pat, **kw):
+        Counting.looks += 1
+        return super().glob(pat, **kw)
+
+
+m.CLAUDE_PROJECTS = Counting(m.CLAUDE_PROJECTS)
+m._FOUND.clear(); m._NOT_FOUND.clear()
+first = m.claude_path(SID)
+for _ in range(50):
+    m.claude_path(SID)
+check("a transcript is searched for once, then remembered", (first, Counting.looks), (conv, 1))
+NEW = "99999999-2222-3333-4444-555555555555"
+check("one that is not there is not found", m.claude_path(NEW), None)
+before = Counting.looks
+for _ in range(50):
+    m.claude_path(NEW)
+check("and not searched for again at once", Counting.looks - before, 0)
+(m.CLAUDE_PROJECTS / "p" / (NEW + ".jsonl")).write_text("{}\n")
+m._NOT_FOUND_S = 0.05
+import time
+time.sleep(0.1)
+check("but it is found a moment after it appears", m.claude_path(NEW) is not None, True)
+conv.rename(m.CLAUDE_PROJECTS / "p" / "moved.jsonl")
+check("a remembered file that has gone is not answered with", m.claude_path(SID), None)
+check("an id that is a path is still refused", m.claude_path("../x"), None)
+
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

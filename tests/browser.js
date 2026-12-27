@@ -195,8 +195,23 @@ const check = (label, got, want) => {
   const cardSel = (n) => '#list .sess[data-name="' + n + '"]';
   const anyCard = await p.evaluate(() => (document.querySelector("#list .sess") || {}).dataset.name);
   const pagesBefore = p.context().pages().length;
+  const cardBox = () => p.evaluate((sel) => {
+    const c = document.querySelector(sel).getBoundingClientRect(), a = document.querySelector(sel + " .acts");
+    const t = document.querySelector(sel + " .top").getBoundingClientRect(), r = a ? a.getBoundingClientRect() : null;
+    return { h: Math.round(c.height), inLine: !!r && r.top >= c.top && r.bottom <= t.bottom + 12, right: !!r && c.right - r.right < 24 };
+  }, cardSel(anyCard));
+  const shut = await cardBox();
   await p.click(cardSel(anyCard) + " .name");
   await p.waitForTimeout(T(400));
+  const opened = await cardBox();
+  if (DEVICE === "desktop") {
+    // With a mouse the actions sit at the right of the first line: the card
+    // is no taller for them, so nothing below it moves under the pointer.
+    check("on a desktop a click does not make the card taller (" + shut.h + " -> " + opened.h + "px)", opened.h, shut.h);
+    check("its actions are at the right of its first line", opened.inLine && opened.right);
+  } else {
+    check("on a phone they are a row of their own, as there is no room beside the name", opened.h > shut.h);
+  }
   check("a tap shows the card's actions", await p.evaluate((sel) =>
     [...document.querySelectorAll(sel + " .acts > button")].map((b) => b.textContent.trim()).join(","),
     cardSel(anyCard)), "open,start,stop,fork,rename,end");
@@ -488,8 +503,11 @@ const check = (label, got, want) => {
     document.querySelector("#hdr").lastElementChild.id), "cog");
   await p.click("#cog");
   await p.waitForTimeout(T(2500));
-  check("it opens a panel naming both agents", await p.evaluate(() =>
-    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Claude Code,codex");
+  check("it opens a panel: the server's health, both agents, then this device's own switch", await p.evaluate(() =>
+    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Health,Claude Code,codex,This device");
+  check("health is one line, and each check with its number", await p.evaluate(() => {
+    const b = document.getElementById("mghealth");
+    return !!b && !!b.querySelector(".hstate").textContent && b.querySelectorAll(".rows div").length >= 6; }));
   check("with the version of each that is installed", await p.evaluate(() =>
     [...document.querySelectorAll("#manage .ver b")].map((b) => b.textContent).join(",")), "9.9.9,9.9.9");
   await p.click("#cog");
@@ -825,8 +843,10 @@ const check = (label, got, want) => {
   check("an earlier message shows, queued, after a reload", await sess.evaluate(() =>
     [...document.querySelectorAll("#hist .user.pending")]
       .some((e) => e.textContent.includes("sent from the other phone"))));
-  check("send is off while it is empty", await sess.isDisabled("#saysend"));
+  check("with nothing in the box the button offers to keep going",
+        (await sess.textContent("#saysend")).trim() + "/" + (await sess.isDisabled("#saysend")), "Keep going/false");
   await sess.fill("#saytext", "first line");
+  check("and is Send again once there is something to send", (await sess.textContent("#saysend")).trim(), "Send");
   if (DEVICE === "phone") {
     await sess.press("#saytext", "Enter");
     await sess.type("#saytext", "second line");
@@ -1357,6 +1377,28 @@ const check = (label, got, want) => {
   check("an edited recall is kept; up then moves no further", await key("ArrowUp"), "the second one fixed");
   await sess.fill("#saytext", "");
 
+  // Send on an empty box says "Keep going": the commonest thing said to an
+  // agent that has stopped, without typing it. Only the button -- Enter in
+  // an empty box sends nothing.
+  await sess.waitForTimeout(T(300));
+  const nKeep = said.length;
+  await sess.focus("#saytext");
+  await sess.keyboard.press("Enter");
+  await sess.waitForTimeout(T(600));
+  check("Enter in an empty box sends nothing", said.length - nKeep, 0);
+  await sess.fill("#saytext", "");
+  check("the empty box's button says Keep going", (await sess.textContent("#saysend")).trim(), "Keep going");
+  await sess.click("#saysend");
+  await sess.waitForTimeout(T(1200));
+  check("pressing it sends that, as one message", JSON.stringify(said.slice(nKeep).map((m) => m.text)), JSON.stringify(["Keep going"]));
+  check("which shows as mine in the conversation", await sess.evaluate(() =>
+    [...document.querySelectorAll("#hist .e.user.pending")].some((e) => e.textContent.includes("Keep going"))));
+  check("the box stays empty, the button ready to say it again",
+        (await boxText()) + "/" + (await sess.textContent("#saysend")).trim(), "/Keep going");
+  await sess.focus("#saytext");
+  check("and Up recalls what was typed, not that", await key("ArrowUp"), "the second one");
+  await sess.fill("#saytext", "");
+
   // The status line and codex's question, above the box. Routes answered
   // here; tests/say_e2e.py covers what the server sends.
   let askReply = { kind: "codex", state: "waiting", text: "codex is asking to run a command",
@@ -1379,6 +1421,8 @@ const check = (label, got, want) => {
         "codex is asking to run a command");
   check("with the command it wants to run", (await sess.textContent("#askcmd")).trim(),
         "curl --url http://localhost:8310/api/ingest/upload");
+  check("over a question, an empty box does not offer to keep going: it would answer the question",
+        (await sess.textContent("#saysend")).trim() + "/" + (await sess.isDisabled("#saysend")), "Send/true");
   check("and the answers its prompt takes", await sess.isVisible("#askyes")
         && await sess.isVisible("#askalways") && await sess.isVisible("#askno"));
   await sess.click("#askyes");
@@ -1407,6 +1451,24 @@ const check = (label, got, want) => {
   check("idle says so", (await sess.textContent("#askstate")).trim(),
         "idle — waiting for your next message");
   check("and offers no answers", await sess.isHidden("#askbtns") && await sess.isHidden("#askcmd"));
+  check("idle, the empty box offers to keep going again",
+        (await sess.textContent("#saysend")).trim() + "/" + (await sess.isDisabled("#saysend")), "Keep going/false");
+  // Working: it is going already. A plain Send, greyed until something is typed.
+  askReply = { kind: "codex", state: "working", text: "", command: null };
+  await sess.click("#tterm");
+  await sess.click("#thist");
+  await sess.waitForTimeout(T(800));
+  check("while the session works, the empty box's button is Send, greyed",
+        (await sess.textContent("#saysend")).trim() + "/" + (await sess.isDisabled("#saysend")), "Send/true");
+  const nWork = said.length;
+  await sess.evaluate(() => document.getElementById("say").requestSubmit());
+  await sess.waitForTimeout(T(500));
+  check("and nothing is sent for it", said.length - nWork, 0);
+  await sess.fill("#saytext", "one more thing");
+  check("typing makes it a live Send: a message can still be queued behind the work",
+        (await sess.textContent("#saysend")).trim() + "/" + (await sess.isDisabled("#saysend")), "Send/false");
+  await sess.fill("#saytext", "");
+  check("and emptied, it is greyed again", await sess.isDisabled("#saysend"));
   askReply = { kind: "claude", state: "waiting", text: "Claude Code is asking a question in the terminal",
                command: null };
   await sess.click("#tterm");
@@ -1652,6 +1714,59 @@ const check = (label, got, want) => {
     check("sends made: the refused one and the one that went", fsaid.length, 2);
   }
   await p.close(); }
+
+  // --- a sweep across the conversation goes to the next row's session: the
+  // one last used in that row. A phone's gesture; the rows are given here.
+  if (DEVICE === "phone") {
+    const sw = await newPage(b);
+    const rows = [
+      { name: "term:first", label: "first", href: "t?name=first", dir: "/a", kind: "codex", state: "running" },
+      { name: "democc", label: "democc2", href: "t?name=democc2", dir: "/b", kind: "claude", state: "claude" },
+      { name: "term:demo", label: "demo", href: "t?name=demo", dir: "/b", kind: "codex", state: "running" },
+      { name: "gone", label: "gone2", href: "", dir: "/c", kind: "claude", state: "dead" },
+      { name: "term:n1", label: "n1", href: "t?name=n1", dir: "/d", kind: "codex", state: "running" },
+      { name: "n2", label: "n22", href: "t?name=n22", dir: "/d", kind: "claude", state: "claude" }];
+    await sw.route("**/api/status", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(rows) }));
+    const open = async () => {
+      await sw.goto(BASE + "/t?name=demo");
+      await sw.waitForTimeout(T(1500));
+      await sw.evaluate(() => {
+        localStorage.setItem("roost.rowcur", JSON.stringify({ "/d": "n2" }));
+        const h = document.getElementById("hist");
+        const d = document.createElement("div");
+        d.id = "swfix"; d.style.cssText = "height:260px";
+        d.innerHTML = '<p>some prose to sweep across</p><div id="swwide" style="overflow-x:auto;width:300px">'
+          + '<div style="width:1200px;height:60px">a wide table</div></div>';
+        h.prepend(d);
+        h.scrollTop = 0;
+      });
+    };
+    const sweep = async (sel, dx, dy) => {
+      const r = await sw.evaluate((sel) => { const c = document.querySelector(sel).getBoundingClientRect();
+        return { x: Math.round(c.left + c.width / 2), y: Math.round(c.top + 20) }; }, sel);
+      const cdp = await sw.context().newCDPSession(sw);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: r.x, y: r.y }] });
+      for (let i = 1; i <= 6; i++)
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: r.x + i * dx / 6, y: r.y + i * dy / 6 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await sw.waitForTimeout(T(1500));
+      return new URL(sw.url()).search;
+    };
+    await open();
+    check("a scroll down the conversation goes nowhere", await sweep("#swfix p", 10, 150), "?name=demo");
+    check("nor does a sweep inside something that scrolls sideways", await sweep("#swwide", -150, 4), "?name=demo");
+    check("a sweep from right to left goes to the next row -- past one with no page -- and to the session last used there",
+          await sweep("#swfix p", -150, 6), "?name=n22");
+    check("and both rows remember: where it landed, and the one it left", await sw.evaluate(() =>
+      JSON.stringify(JSON.parse(localStorage.getItem("roost.rowcur")))), JSON.stringify({ "/d": "n2", "/b": "term:demo" }));
+    await open();
+    check("a sweep from left to right goes to the row before", await sweep("#swfix p", 150, 6), "?name=first");
+    await sw.evaluate(() => { const h = document.getElementById("hist"); const d = document.createElement("div");
+      d.id = "swfix"; d.style.cssText = "height:260px"; d.innerHTML = "<p>prose</p>"; h.prepend(d); h.scrollTop = 0; });
+    check("from the first row, the same sweep stays", await sweep("#swfix p", 150, 6), "?name=first");
+    check("and says it is the first", (await sw.textContent("#meta")).trim(), "this is the first row");
+    await sw.close();
+  }
 
   // Empty and untouched, the box is one line tall and as tall as Send,
   // whichever tab the page was opened on: sized while hidden, it was 2px

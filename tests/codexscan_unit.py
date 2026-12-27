@@ -121,6 +121,52 @@ check("a tool output of another name is no goal", m._goal_of({"type": "response_
 with open(g, "a") as fh:
     fh.write(ev("paused", "LATER.md"))
 check("the newest of the two forms wins", m.goal_of_file(g), {"objective": "LATER.md", "status": "paused"})
+check("a /goal message a goal came of is not one asked for in vain", m.goal_state(g)[1], None)
+
+# codex 0.180: "/goal <words>" is a message and nothing more. No goal comes
+# of it, and the page must be able to say that it was asked.
+umsg = lambda text, ts="2026-12-26T09:21:47Z": json.dumps({"timestamp": ts, "type": "response_item", "payload": {
+    "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}) + "\n"
+with open(g, "w") as fh:
+    fh.write(umsg("/goal Demonstrate or falsify closed-loop autonomy.\nFreeze the planner."))
+    fh.write(pad * 80)
+    # The same words again, inside what a compaction keeps: far too long to be a message.
+    fh.write(json.dumps({"type": "compacted", "payload": {"replacement_history": [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "/goal SOMETHING ELSE"}]}],
+        "filler": "y" * (300 << 10)}}) + "\n")
+    fh.write(umsg("Keep going"))
+check("a /goal that codex took as a message: no goal, and what was asked",
+      m.goal_state(g), (None, {"objective": "Demonstrate or falsify closed-loop autonomy.\nFreeze the planner.",
+                               "t": "2026-12-26T09:21:47Z"}))
+check("goal_of_file still says none", m.goal_of_file(g), None)
+with open(g, "a") as fh:
+    fh.write(umsg("/goal pause"))
+check("/goal pause is not an asking", m.goal_state(g)[1]["objective"].startswith("Demonstrate"), True)
+with open(g, "w") as fh:
+    fh.write(ev("active", "STANDING.md"))
+    fh.write(umsg("/goal A NEW ONE, ignored"))
+check("asked after a goal that stands: both are told",
+      m.goal_state(g), ({"objective": "STANDING.md", "status": "active"}, {"objective": "A NEW ONE, ignored", "t": "2026-12-26T09:21:47Z"}))
+with open(g, "a") as fh:
+    fh.write(newform("A NEW ONE, ignored"))
+check("and once the goal is made, nothing is left asked", m.goal_state(g), ({"objective": "A NEW ONE, ignored", "status": "active"}, None))
+
+# codex 0.180's persistent mode -- what its "/goal" switches -- is the effort
+# of the thread's last settings record. Nothing else says it is on.
+sett = lambda effort: json.dumps({"type": "event_msg", "payload": {"type": "thread_settings_applied",
+    "thread_settings": {"model": "m", "reasoning_effort": effort}}}) + "\n"
+with open(g, "w") as fh:
+    fh.write(umsg("hello"))
+check("no settings record: not said", m.codex_persistent(g), None)
+with open(g, "a") as fh:
+    fh.write(sett("xhigh") + pad * 30)
+check("an ordinary effort: persistent mode is off", m.codex_persistent(g), False)
+with open(g, "a") as fh:
+    fh.write(sett("persistent") + pad * 3000 + umsg("Keep going"))
+check("switched on in the terminal, megabytes of work ago: on", m.codex_persistent(g), True)
+with open(g, "a") as fh:
+    fh.write(sett("high"))
+check("and off again once the settings say so", m.codex_persistent(g), False)
 shutil.rmtree(tmp)
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

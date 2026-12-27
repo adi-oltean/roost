@@ -77,6 +77,101 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
     // it -- in the bar above the box, and as a marker in the conversation.
     let goal = { bar: "n/a", mark: true };
     if (kind === "codex") {
+      // A goal the agent proposes has a Set goal button beside it, and one
+      // click sends exactly that text (docs/goals.md, rules 7-10).
+      const offer = {};
+      add(f, [{ type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "assistant",
+                content: [{ type: "output_text", text: "I'd tighten it to this:\n\n```text\n/goal REACH-ORBIT and hold it\n"
+                  + "with a second line\n```\n\nYou can stop it with `/goal pause` later." }] } },
+              { type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "user",
+                content: [{ type: "input_text", text: "what about `/goal NOT-FROM-THE-AGENT`?" }] } }]);
+      const offered = [];
+      await p.route("**/api/say?**", async (route) => {
+        offered.push(JSON.parse(route.request().postData() || "{}").text);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "sent" }) });
+      });
+      for (let i = 0; i < 20; i++) {
+        await sleep(500);
+        await p.evaluate(() => tick(true));
+        if (await p.locator("#hist .goaloffer button").count()) break;
+      }
+      offer.buttons = await p.evaluate(() => [...document.querySelectorAll("#hist .goaloffer")].map((w) =>
+        (w.previousElementSibling ? w.previousElementSibling.tagName : w.parentElement.tagName)
+        + (w.closest(".user") ? ":user" : ":agent")).join(","));
+      await p.click("#hist .goaloffer button");
+      for (let i = 0; i < 20 && !offered.length; i++) await sleep(250);
+      await sleep(300);
+      offer.sent = offered.slice();
+      offer.note = await p.evaluate(() => document.querySelector("#hist .goaloffer .gonote").textContent);
+      // A codex whose /goal switches persistent mode, and it is off: the
+      // mode first, and the words only once the record says it is on.
+      add(f, [{ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "thread_settings_applied",
+                thread_settings: { model: "m", reasoning_effort: "xhigh" } } }]);
+      await sleep(1200);
+      offered.length = 0;
+      await p.click("#hist .goaloffer button");
+      for (let i = 0; i < 24 && !offered.length; i++) await sleep(250);
+      await sleep(2500);
+      offer.modeFirst = offered.slice();
+      offer.during = await p.evaluate(() => { const b = document.querySelector("#hist .goaloffer button");
+        return b.textContent + "/" + b.disabled + "/" + b.classList.contains("busy"); });
+      add(f, [{ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "thread_settings_applied",
+                thread_settings: { model: "m", reasoning_effort: "persistent" } } }]);
+      for (let i = 0; i < 40 && offered.length < 2; i++) await sleep(250);
+      await sleep(400);
+      offer.thenWords = offered.slice();
+      await p.unroute("**/api/say?**");
+      // The mode off again, for what follows.
+      add(f, [{ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "thread_settings_applied",
+                thread_settings: { model: "m", reasoning_effort: "xhigh" } } }]);
+      await sleep(1200);
+      // First, as codex 0.180 has it: "/goal <words>" is taken as a message
+      // and no goal comes of it. The bar says so -- it said nothing, and the
+      // page looked as if no goal had ever been asked for.
+      add(f, [{ type: "response_item", timestamp: new Date().toISOString(), payload: { type: "message", role: "user",
+                content: [{ type: "input_text", text: "/goal PROVE-THE-PLANNER and freeze it" }] } }]);
+      await sleep(1500);
+      await p.evaluate(() => refreshGoal());
+      await sleep(800);
+      const lost = await p.evaluate(() => {
+        const o = document.getElementById("goalobj");
+        return { text: o.textContent, shown: o.getBoundingClientRect().width > 0, set: document.getElementById("goalset").textContent };
+      });
+      // Persistent mode switched on -- in the terminal, here -- is what that
+      // codex has for a goal: the page says it is on, with the task.
+      add(f, [{ type: "event_msg", timestamp: new Date().toISOString(), payload: { type: "thread_settings_applied",
+                thread_settings: { model: "m", reasoning_effort: "persistent" } } }]);
+      await sleep(1500);
+      await p.evaluate(() => refreshGoal());
+      await sleep(800);
+      lost.per = await p.evaluate(() => ({
+        st: document.getElementById("goalst").textContent, text: document.getElementById("goalobj").textContent,
+        red: document.getElementById("goalobj").classList.contains("lost"),
+        setGone: document.getElementById("goalset").classList.contains("gone") }));
+      // All of it on a tap; and the tag is a button: working, it stops the
+      // turn -- on a second tap -- with an Escape the server sends.
+      await p.click("#goalobj");
+      lost.full = await p.evaluate(() => { const f = document.getElementById("goalfull");
+        return f.classList.contains("gone") ? "" : f.textContent; });
+      await p.click("#goalobj");
+      lost.fullShut = await p.evaluate(() => document.getElementById("goalfull").classList.contains("gone"));
+      const stops = [];
+      await p.route("**/api/interrupt?**", async (route) => {
+        stops.push(route.request().method());
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "stopped" }) });
+      });
+      await p.evaluate(() => { ASK_STATE = "working"; goalPerDraw(); });
+      lost.working = await p.evaluate(() => document.getElementById("goalst").textContent + "/" + document.getElementById("goalst").disabled);
+      await p.click("#goalst");
+      lost.armed = await p.evaluate(() => document.getElementById("goalst").textContent);
+      lost.afterOne = stops.length;
+      await p.click("#goalst");
+      await sleep(400);
+      lost.afterTwo = stops.join(",");
+      await p.evaluate(() => { ASK_STATE = "idle"; document.getElementById("goalst").classList.remove("busy"); goalPerDraw(); });
+      lost.idle = await p.evaluate(() => document.getElementById("goalst").textContent);
+      await p.unroute("**/api/interrupt?**");
+      await sleep(3000);
       add(f, [{ type: "event_msg", timestamp: new Date().toISOString(),
                 payload: { type: "thread_goal_updated", goal: { objective: "SHIP-THE-PLANNER.md", status: "active" } } }]);
       for (let i = 0; i < 50; i++) {
@@ -87,6 +182,8 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
         if (goal.bar === "SHIP-THE-PLANNER.md" && goal.mark) break;
         if (i === 10) await p.evaluate(() => refreshGoal());   // the bar polls every 20s
       }
+      goal.lost = lost;
+      goal.offer = offer;
       // One line: what it is doing at the left, the goal at the right --
       // on a desktop and at a phone's width.
       const row = () => p.evaluate(() => {
@@ -159,6 +256,18 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
              && [goal.row, goal.rowPhone].every((r) => r && r.state && r.oneLine && r.left && r.right && r.apart)
              && [goal.paused, goal.pausedPhone].every((s) => s && s.text === "paused ▶" && s.shown && s.whole && s.before && s.inside)
              && goal.activeBtn === "active ⏸"
+             && goal.offer && goal.offer.buttons === "PRE:agent"
+             && JSON.stringify(goal.offer.sent) === JSON.stringify(["/goal REACH-ORBIT and hold it\nwith a second line"])
+             && /^sent/.test(goal.offer.note)
+             && JSON.stringify(goal.offer.modeFirst) === '["/goal"]' && goal.offer.during === "setting…/true/true"
+             && JSON.stringify(goal.offer.thenWords) === JSON.stringify(["/goal", "/goal REACH-ORBIT and hold it\nwith a second line"])
+             && goal.lost && goal.lost.set === "turn on persistent mode"
+             && goal.lost.per && /^persistent [⏸▶]$/.test(goal.lost.per.st) && goal.lost.per.text === "PROVE-THE-PLANNER and freeze it"
+             && goal.lost.full === "PROVE-THE-PLANNER and freeze it" && goal.lost.fullShut
+             && goal.lost.working === "persistent ⏸/false" && goal.lost.armed === "stop it?" && goal.lost.afterOne === 0
+             && goal.lost.afterTwo === "POST" && goal.lost.idle === "persistent ▶"
+             && !goal.lost.per.red && goal.lost.per.setGone
+             && goal.lost.shown && /^no goal set — codex took “\/goal PROVE-THE-PLANNER and freeze it” as a plain message$/.test(goal.lost.text)
              && JSON.stringify(goal.pauseSent) === '["/goal pause"]'
              && JSON.stringify(goal.resumeSent) === '["/goal resume"]'
              && goal.pausing === "pausing… [busy] [disabled]" && goal.resuming === "resuming…"

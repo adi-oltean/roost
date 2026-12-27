@@ -96,10 +96,18 @@ where `Host` is just `localhost`, and it replaces any client copy), else
 `Host`. Browsers set both
 headers themselves; page script cannot.
 
-- **Cross-site GETs** are refused too, except a top-level visit to `/`:
-  another site may link to the dashboard, but may not make your browser
-  fetch transcripts, files or icons (a way to spend the server's CPU and
-  memory as you).
+- **Cross-site GETs** are refused too, except a visit to a page: a
+  top-level navigation (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest:
+  document`) to the dashboard, a session page, the file viewer, or the
+  transcript, logs and terminals pages. Another site may send your browser
+  to one of those, and that is all: it cannot read what comes back, frame
+  it, or make the browser fetch a transcript's data, the status, an icon or
+  the terminal (a way to spend the server's CPU and memory as you, or to
+  open a shell). It was the dashboard only; a phone's browser reported the
+  dashboard's own "open" as cross-site, and no session page could be
+  reached there. Each refusal is a line in `~/.roost/refused.jsonl` (path
+  without its query, and what the browser said), and the refusal says the
+  same on the page.
 - **The terminal websocket** is a GET, but it gets the same check: a
   websocket is not covered by CORS, so without it any site could open a
   shell. A websocket handshake with no `Origin` at all is refused. ttyd also

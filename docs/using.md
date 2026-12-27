@@ -193,6 +193,18 @@ reload.
   keyboard: the line above the box says when it is on the other panel, and
   **ctrl-/** in the terminal moves it. The side's page needs the terminal
   tab to have been open once, to have seen which panel that is.
+- **Swipe to the next session**, on a phone: a quick sweep from right to
+  left across the conversation opens the next row of the dashboard, from
+  left to right the row before,
+  on whichever of that row's sessions was last used. A wide table or code
+  block still scrolls sideways under a finger; the sweep is everywhere else.
+  The conversation moves with the finger and the next one comes in beside
+  it; let go early and it slides back. The five sessions you last looked
+  at, each for an hour, are kept ready behind the one on screen, so a swipe
+  to one of them shows its conversation at once; any other comes in as an
+  empty page that fills in. The dashboard's cog has the switch (**keep
+  recent sessions ready for a swipe**, per browser) if a phone is short of
+  memory or on a metered link.
 - **Tool calls and their output start shut**, showing their first line and
   size. The cog holds **detailed** (headers and borders), **tool calls** (show
   the noise) and **render as .md**; with detailed on, `expand all`,
@@ -202,6 +214,11 @@ reload.
   marked *sending*, then *queued* until the agent's own log records it; one
   the agent never took says so and can be tapped away. On a desktop Enter
   sends and Shift+Enter is a new line; on a phone Enter is a new line.
+- **Keep going.** With the box empty its button says so, and sends "Keep
+  going" — one tap for the commonest reply to an agent that has stopped.
+  Enter in an empty box sends nothing. While the session is working, or
+  waiting on a question, the button is a plain **Send**, greyed until
+  something is typed.
 - **What the session is doing** sits above the box: working, idle, or waiting.
   When codex is waiting to run a command, the command and its three answers
   (yes, always, no) are there to tap — the same keys the terminal would send.

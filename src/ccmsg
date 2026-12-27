@@ -158,17 +158,19 @@ def _foreground_is_agent(shell_pid):
     return bool(fg) and _is_agent(fg[0], fg[1])
 
 
-def _agent_under(sock):
-    """dtach: the session is an agent, and nothing but an agent.
+def _proc_table():
+    """({parent: [(pid, comm, argv)]}, {socket: its dtach master}): every
+    process, read once.
 
-    Below the `dtach -n <sock>` master there may be only non-interactive
-    shells (the `bash -lc` that runs the definition) and the agent itself;
-    what the agent runs is its own business. Any other process -- an
-    interactive shell left behind after the agent exited, a REPL, a
-    background job -- means the pty may be read by something that would
-    execute a message, so the session is not a target."""
-    sock = str(sock)
-    kids, master = {}, None
+    _agent_under read all of /proc for each socket it was asked about --
+    two files a process, for every process, for every session: seventeen
+    thousand small reads to list thirty-six sessions. A fifth of a second
+    alone. But a thread that makes thousands of system calls has to take
+    the interpreter back after each one, and beside one busy thread each
+    take waits its turn: the same listing took over ninety seconds, and was
+    what a page's list of sessions to forward to sat empty for. Read once
+    and handed to each question, it is one pass."""
+    kids, masters = {}, {}
     for d in Path("/proc").iterdir():
         if not d.name.isdigit():
             continue
@@ -177,9 +179,24 @@ def _agent_under(sock):
             continue
         comm, argv, ppid, _ = info
         kids.setdefault(ppid, []).append((d.name, comm, argv))
-        if len(argv) > 2 and argv[0].endswith("dtach") and argv[1] == "-n" \
-           and argv[2] == sock:
-            master = d.name
+        if len(argv) > 2 and argv[0].endswith("dtach") and argv[1] == "-n":
+            masters[argv[2]] = d.name
+    return kids, masters
+
+
+def _agent_under(sock, table=None):
+    """dtach: the session is an agent, and nothing but an agent.
+
+    Below the `dtach -n <sock>` master there may be only non-interactive
+    shells (the `bash -lc` that runs the definition) and the agent itself;
+    what the agent runs is its own business. Any other process -- an
+    interactive shell left behind after the agent exited, a REPL, a
+    background job -- means the pty may be read by something that would
+    execute a message, so the session is not a target.
+
+    table: _proc_table()'s, when the caller is asking about several."""
+    kids, masters = table or _proc_table()
+    master = masters.get(str(sock))
     if not master:
         return False
     found, todo = False, [master]
@@ -202,7 +219,7 @@ def dtach_sessions():
     claude is a Claude session, whatever the socket is called. Without this
     every migrated session was announced as codex, and "claude:<name>" would
     not resolve to the thing it names."""
-    out, tree = [], None
+    out, tree, table = [], None, None
     try:
         files = sorted(DTACH.glob("*.cmd"))
     except OSError:
@@ -223,11 +240,13 @@ def dtach_sessions():
             kind = "codex"
         else:
             continue                  # not an agent: a message would be a command
-        if not _agent_under(DTACH / n):
+        table = table or _proc_table()        # every process, once for all of them
+        if not _agent_under(DTACH / n, table):
             continue                  # the agent has exited; a shell may be left
         alias = ""
         if kind == "claude":
-            tree = tree or _proc_tree()
+            # The same reading, in the shape the alias lookup takes.
+            tree = tree or ({pp: [k[0] for k in v] for pp, v in table[0].items()}, table[1])
             alias = _alias_for(DTACH / n, tree)
         out.append((kind, n, alias, "dtach"))
     return out

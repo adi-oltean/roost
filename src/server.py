@@ -2209,9 +2209,9 @@ def _codex_path(name):
         return claude_path(name[len("claude:"):])
     if "/" in name or ".." in name or not name.startswith("rollout-"):
         return None
-    for f in CODEX_DIR.rglob(name):
-        return f
-    return None
+    # Remembered once found (see _found): this walked the whole tree of
+    # codex's sessions for every poll of every open page.
+    return _found("codex", name, lambda: CODEX_DIR.rglob(name))
 
 
 # codex forks a thread. A side chat (/btw), and every turn a safety check
@@ -2687,7 +2687,8 @@ def replay_load():
 def _replay_saver():
     while True:
         time.sleep(60)
-        replay_save()
+        with _Bg("replay_save"):
+            replay_save()
 
 
 # What was running, for scripts/restart.sh to bring back after a reboot --
@@ -2725,7 +2726,8 @@ def running_save():
 def _running_saver():
     while True:
         time.sleep(60)
-        running_save()
+        with _Bg("running_save"):
+            running_save()
 
 
 def _warm_transcripts():
@@ -2737,10 +2739,11 @@ def _warm_transcripts():
     background, that cost is gone before anyone asks; a request that does
     arrive first waits on the same per-file lock instead of parsing twice."""
     try:
-        for x in claude_files(8) + codex_files(8):
-            p = _codex_path(x["file"])
-            if p is not None:
-                rollout_conv(p)
+        with _Bg("warm_transcripts"):
+            for x in claude_files(8) + codex_files(8):
+                p = _codex_path(x["file"])
+                if p is not None:
+                    rollout_conv(p)
     except Exception:
         pass                          # an optimisation; never a reason to fail
 
@@ -3041,6 +3044,56 @@ def same_site(headers):
         # Origin. One without it is not a browser, and gets no terminal.
         return False
     return True
+
+# The pages a browser may be sent to from somewhere else. Only as a visit --
+# a top-level navigation, the browser's own word for the address bar's
+# content changing -- and only these: the shells of the pages, which cost
+# little and fetch what they show from this origin afterwards. Not a
+# transcript, a status, an icon or the terminal's stream: those are what
+# another site's page could spend this server on, or open a shell with.
+#
+# It was the dashboard alone, and that was not enough: a phone's browser
+# reported the dashboard's own Open -- window.open on a card -- as coming
+# from another site, and every session answered "cross-site request
+# refused" on a phone while a laptop went straight in.
+VISIT_PAGES = ("/", "/index.html", "/t", "/file", "/codex", "/logs", "/terminals")
+
+
+def page_visit(headers, path):
+    if (headers.get("Sec-Fetch-Mode") or "").lower() != "navigate":
+        return False
+    # A frame navigates too; a visit is the document itself. Browsers that
+    # send no Sec-Fetch-Dest are taken at their word on the mode.
+    if (headers.get("Sec-Fetch-Dest") or "document").lower() != "document":
+        return False
+    return path.split("?", 1)[0] in VISIT_PAGES
+
+
+REFUSED_LOG = Path.home() / ".roost" / "refused.jsonl"
+
+
+def refused_log(headers, path, let=False):
+    """One line for each request turned away as cross-site, and for each
+    visit let in from elsewhere: what was asked for and what the browser
+    said of it. Without it "it stopped working on my phone" could not be
+    looked into at all -- nothing recorded which request the phone had
+    made. The path only, never its query."""
+    try:
+        REFUSED_LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if REFUSED_LOG.exists() and REFUSED_LOG.stat().st_size > (1 << 20):
+            REFUSED_LOG.replace(REFUSED_LOG.with_suffix(".jsonl.old"))
+        fd = os.open(REFUSED_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps({
+                "t": round(time.time()), "path": path.split("?", 1)[0][:120],
+                "let": bool(let), "user": (headers.get("Sec-Fetch-User") or "")[:6],
+                "site": (headers.get("Sec-Fetch-Site") or "")[:20],
+                "mode": (headers.get("Sec-Fetch-Mode") or "")[:20],
+                "dest": (headers.get("Sec-Fetch-Dest") or "")[:20],
+                "agent": (headers.get("User-Agent") or "")[:120]}) + "\n")
+    except OSError:
+        pass
+
 
 # Host names a request may be addressed to. Without this, DNS rebinding makes
 # a page on some other site same-origin with 127.0.0.1:<port> -- Origin and
@@ -3378,11 +3431,26 @@ def root_of(path):
     The innermost root wins, not the first one listed: a file inside a
     session's folder belongs to that session, and reading its path against
     ~/src instead would be reading it against the wrong thing."""
-    best, sticky_of = None, False
+    # By the paths' text, not `d in path.parents`: that builds a path object
+    # for every folder above `path`, for every root -- a third of a million
+    # of them to turn the file names in one screenful of a conversation into
+    # links, 1.6 of the 1.7 seconds a page's first fetch cost. Every page
+    # makes that fetch after a restart, and those seconds were the minute
+    # after one. The same question: equal, or `d` followed by a slash is
+    # where `path` begins. Both are resolved, so neither has a "..", a
+    # doubled or a trailing slash to make text and meaning differ -- but for
+    # a path that starts "//", which POSIX keeps apart from "/" and is under
+    # no root here.
+    s = str(path)
+    if s.startswith("//"):
+        return None, False
+    best, sticky_of, blen = None, False, -1
     for d, sticky in FILE_ROOTS:
-        if path == d or d in path.parents:
-            if best is None or len(str(d)) > len(str(best)):
-                best, sticky_of = d, sticky
+        ds = str(d)
+        n = len(ds)
+        if s == ds or (s.startswith(ds) and (ds.endswith("/") or s[n:n + 1] == "/")):
+            if n > blen:
+                best, sticky_of, blen = d, sticky, n
     return best, sticky_of
 
 def _under_root(path):
@@ -6468,17 +6536,61 @@ def _codex_essential(kinds, rows, i):
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 CLAUDE_SESSIONS = Path.home() / ".claude" / "sessions"
 
+# Where a transcript was found, kept. A session's file does not move, and
+# looking for it is a search of every project folder -- done per session
+# record, per request: three thousand directory reads to list the live
+# sessions. Nothing alone (20 ms); but in the minute after a restart every
+# open page asks at once, sixty threads each wait their turn after every
+# one of those reads, and the dashboard took 15 to 55 seconds, a session
+# page long enough to time out the deploy's own check. Four in ten of the
+# requests stuck in that minute were in this search (seen with the threads'
+# stacks sampled through it).
+#
+# Found: remembered for good, and confirmed with one look that it is still
+# there. Not found: asked again after a moment -- a new session's file
+# appears with its first message, and must be seen then.
+_FOUND = {}                       # ("claude"|"codex", name) -> Path
+_NOT_FOUND = {}                   # the same -> when it was last looked for
+_NOT_FOUND_S = 3.0
+
+
+def _found(kind, name, look):
+    key = (kind, name)
+    p = _FOUND.get(key)
+    if p is not None:
+        try:
+            if p.is_file():
+                return p
+        except OSError:
+            pass
+        _FOUND.pop(key, None)
+    now = time.time()
+    if kind == "claude" and now - _NOT_FOUND.get(key, 0) < _NOT_FOUND_S:
+        return None
+    p = None
+    try:
+        for f in look():
+            p = f
+            break
+    except OSError:
+        p = None
+    if p is None:
+        if len(_NOT_FOUND) > 2000:
+            _NOT_FOUND.clear()
+        _NOT_FOUND[key] = now
+        return None
+    if len(_FOUND) > 2000:
+        _FOUND.clear()
+    _FOUND[key] = p
+    return p
+
+
 def claude_path(sid):
     """The transcript for a session id, or None. The id is from a query
     string, so it is constrained before it touches the filesystem."""
     if not sid or not all(c.isalnum() or c in "-_" for c in sid):
         return None
-    try:
-        for f in CLAUDE_PROJECTS.glob("*/" + sid + ".jsonl"):
-            return f
-    except OSError:
-        pass
-    return None
+    return _found("claude", sid, lambda: CLAUDE_PROJECTS.glob("*/" + sid + ".jsonl"))
 
 _CLAUDE_CWD = {}                  # path -> (size, the folder its last lines name)
 
@@ -7142,6 +7254,7 @@ def _roll_lock(key):
             lk = _ROLL_LOCKS[key] = _threading.Lock()
         return lk
 
+# (For codex 0.180, where "/goal <words>" sets nothing, see goal_state.)
 # A codex goal, set with /goal. The command is run, not said, so the
 # transcript has no message for it -- only this event -- and a /goal sent
 # from the web view left nothing on the page: it seemed not to work at all,
@@ -7175,14 +7288,49 @@ def _goal_of(o):
     return {"objective": g["objective"][:2000], "status": str(g.get("status") or "")[:40]}
 
 
-def goal_of_file(path):
-    """The last goal event in a rollout, read backwards from its end.
+def _goal_asked(o):
+    """A user message that is "/goal <words>": what was asked for, whether
+    or not a goal came of it."""
+    p = o.get("payload") or {}
+    if o.get("type") != "response_item" or not isinstance(p, dict) \
+       or p.get("type") != "message" or p.get("role") != "user":
+        return None
+    for c in p.get("content") or []:
+        t = c.get("text") if isinstance(c, dict) else None
+        if isinstance(t, str) and t.lstrip().startswith("/goal "):
+            words = t.lstrip()[len("/goal "):].strip()
+            if words and words.lower() not in ("pause", "resume", "clear"):
+                return {"objective": words[:2000], "t": str(o.get("timestamp") or "")[:40]}
+    return None
 
-    Not through rollout_conv: after a restart that parses the whole file
-    first -- alpha's is a gigabyte, minutes of work -- and the goal button,
-    asking every second and a half, got its answers late or stale, gave up,
-    and showed the state before the tap, so the next tap did the opposite.
-    Goal events are rare and small; the newest is found from the end."""
+
+def goal_of_file(path):
+    """The last goal event in a rollout, read backwards from its end."""
+    return goal_state(path)[0]
+
+
+# By codex 0.180 "/goal" in its terminal is a switch for persistent mode and
+# takes no words: "/goal <words>" from the message box is a message like any
+# other, and there is a goal only if the model then makes one with its own
+# tool -- which a thread that never had a goal does not have. One sent to
+# such a session was worked on for a quarter of an hour, written to a file by
+# the model ("Goal recorded"), and the page went on offering "set goal" as
+# if nothing had been asked. So the asking is found too, and said.
+_ASKED_MARK = b'"/goal '
+
+
+def goal_state(path):
+    """(goal, asked): the last goal event in a rollout, and the last
+    "/goal <words>" sent after it that no goal came of -- either may be None.
+
+    Read backwards from the end, not through rollout_conv: after a restart
+    that parses the whole file first -- alpha's is a gigabyte, minutes of
+    work -- and the goal button, asking every second and a half, got its
+    answers late or stale, gave up, and showed the state before the tap, so
+    the next tap did the opposite. Goal events are rare and small; the
+    newest is found from the end."""
+    asked = None
+    marks = _GOAL_MARKS + (_ASKED_MARK,)
     try:
         with open(path, "rb") as fh:
             fh.seek(0, 2)
@@ -7192,19 +7340,73 @@ def goal_of_file(path):
                 start = max(0, end - (4 << 20))
                 fh.seek(start)
                 buf = fh.read(end - start) + carry
-                last = lambda upto: max(buf.rfind(mk, 0, upto) for mk in _GOAL_MARKS)
+                last = lambda upto: max(buf.rfind(mk, 0, upto) for mk in marks)
                 k = last(len(buf))
                 while k >= 0:
                     a = buf.rfind(b"\n", 0, k) + 1
                     b = buf.find(b"\n", k)
                     if a > 0 or start == 0:
-                        g = _goal_of(_jobj(buf[a:b if b >= 0 else len(buf)]) or {})
+                        line = buf[a:b if b >= 0 else len(buf)]
+                        # A message someone typed is short. The same words
+                        # also sit inside the megabytes a compaction keeps,
+                        # which are not worth parsing to learn that.
+                        if buf.startswith(_ASKED_MARK, k) and len(line) > (256 << 10):
+                            k = last(a)
+                            continue
+                        o = _jobj(line) or {}
+                        g = _goal_of(o)
                         if g:
-                            return g
+                            return g, asked
+                        if asked is None:
+                            asked = _goal_asked(o)
                     else:
                         break               # its line starts in the chunk before
                     k = last(a)
                 # Keep the first, partial line for the next chunk back.
+                cut = buf.find(b"\n")
+                carry = buf[:cut] if cut >= 0 else buf
+                end = start
+    except OSError:
+        pass
+    return None, asked
+
+
+# What "/goal" does have on codex 0.180: persistent mode. Bare "/goal" in
+# its terminal switches it on -- the session then works at what it is sent
+# until it judges it done -- and the "goal" is that mode and the task, with
+# no goal record at all: "/goal pause" there answers "No goal is currently
+# set". One was switched on in a terminal and ran a single turn for eleven
+# hours with the page showing no goal, nothing to say it was on, and no
+# word that this was why the session never stopped.
+#
+# codex writes it at once, as the effort of the thread's settings.
+def codex_persistent(path, span=48 << 20):
+    """True or False: is the thread in persistent mode, by its last settings
+    record. None when it has none in its last `span` bytes."""
+    mark = b'"thread_settings_applied"'
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            end = fh.tell()
+            stop = max(0, end - span)
+            carry = b""
+            while end > stop:
+                start = max(stop, end - (4 << 20))
+                fh.seek(start)
+                buf = fh.read(end - start) + carry
+                k = buf.rfind(mark)
+                while k >= 0:
+                    a = buf.rfind(b"\n", 0, k) + 1
+                    b = buf.find(b"\n", k)
+                    if a == 0 and start > 0:
+                        break                   # its line starts in the chunk before
+                    line = buf[a:b if b >= 0 else len(buf)]
+                    o = _jobj(line) if len(line) < (1 << 20) else None
+                    p = (o or {}).get("payload") or {}
+                    s = p.get("thread_settings") if isinstance(p, dict) else None
+                    if p.get("type") == "thread_settings_applied" and isinstance(s, dict) and "reasoning_effort" in s:
+                        return s.get("reasoning_effort") == "persistent"
+                    k = buf.rfind(mark, 0, a)
                 cut = buf.find(b"\n")
                 carry = buf[:cut] if cut >= 0 else buf
                 end = start
@@ -7300,6 +7502,137 @@ def _conv_joined(path, own, par, forked_at):
     return out
 
 
+# The conversation, kept across a restart. It lived in memory only, so every
+# restart -- every deploy -- threw it away, and every open page then asked
+# for its own at once: 880 MB of transcripts parsed again on the one core a
+# Python server has, a minute in which the dashboard took 23 seconds and the
+# list of sessions to forward to 35 (docs/health.md's first minute of
+# numbers). What is kept is what the parse produced -- the rows, when each
+# was written, how far into the file they reach -- so a start reads that and
+# parses only what was appended since.
+#
+# Appended to, like the transcript it mirrors: a line a row, then a mark
+# saying how far the file had been read when they were written. A copy cut
+# short is good up to its last mark. Thrown away and made again when the
+# transcript is a different file, or when the code that reads transcripts
+# has changed -- its own text is hashed into the copy, so a fix to the
+# parser is not hidden behind rows the old one made.
+CONV_DIR = Path.home() / ".roost" / "conv"
+CONV_SAVE_S = 120
+CONV_KEEP_S = 14 * 86400
+_CONV_V = []
+
+
+def _conv_v():
+    if not _CONV_V:
+        import hashlib
+        import inspect
+        src = "".join(inspect.getsource(f) for f in (
+            _rollout_conv_locked, _claude_rows, _text_of, _goal_of, _goal_text, _questions_of, _line_stamp))
+        _CONV_V.append(hashlib.sha1(src.encode()).hexdigest()[:16])
+    return _CONV_V[0]
+
+
+def _conv_file(key):
+    import hashlib
+    return CONV_DIR / (hashlib.sha1(key.encode()).hexdigest()[:24] + ".jsonl")
+
+
+def conv_load(key, st):
+    """The kept copy of a transcript's conversation, as a cache entry ready
+    to be read on from -- or None: none kept, not this file, not this code."""
+    try:
+        with open(_conv_file(key), "rb") as fh:
+            head = json.loads(fh.readline() or b"null")
+            if not isinstance(head, dict) or head.get("v") != _conv_v() \
+               or head.get("path") != key or head.get("ino") != st.st_ino:
+                return None
+            rows, ts, good = [], [], None
+            for line in fh:
+                if not line.endswith(b"\n"):
+                    break                          # cut short while being written
+                o = json.loads(line)
+                if "r" in o:
+                    rows.append((o["r"][0], o["r"][1]))
+                    ts.append(o.get("t", ""))
+                elif o.get("n") == len(rows):
+                    good = o
+    except (OSError, ValueError, TypeError, IndexError, KeyError):
+        return None
+    if not good or not isinstance(good.get("off"), int) or good["off"] > st.st_size:
+        return None
+    n = good["n"]
+    c = {"rows": rows[:n], "ts": ts[:n], "hidden": int(good.get("hidden") or 0), "off": good["off"],
+         "ino": st.st_ino, "kinds": [], "ess": [], "size": -1, "mtime": 0,
+         "saved": n, "saved_off": good["off"]}
+    if isinstance(good.get("goal"), dict):
+        c["goal"] = good["goal"]
+    return c
+
+
+def conv_save(key, c):
+    """Write what has been added to a conversation since it was last kept.
+    Called with the transcript's lock held."""
+    rows, ts = c.get("rows") or [], c.get("ts") or []
+    done = c.get("saved")
+    if done == len(rows) and c.get("saved_off") == c.get("off"):
+        return False
+    row = lambda i: json.dumps({"r": [rows[i][0], rows[i][1]], "t": ts[i] if i < len(ts) else ""},
+                               separators=(",", ":"))
+    mark = json.dumps({"n": len(rows), "off": c["off"], "hidden": c.get("hidden", 0), "goal": c.get("goal")},
+                      separators=(",", ":"))
+    f = _conv_file(key)
+    try:
+        CONV_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if done is None or not f.exists():
+            tmp = str(f) + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(json.dumps({"v": _conv_v(), "path": key, "ino": c["ino"]}) + "\n")
+                for i in range(len(rows)):
+                    fh.write(row(i) + "\n")
+                fh.write(mark + "\n")
+            os.replace(tmp, f)
+        else:
+            fd = os.open(str(f), os.O_WRONLY | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write("".join(row(i) + "\n" for i in range(done, len(rows))) + mark + "\n")
+    except (OSError, ValueError, TypeError):
+        return False
+    c["saved"], c["saved_off"] = len(rows), c["off"]
+    return True
+
+
+def conv_save_all(wait=5.0):
+    """Every conversation in memory that has grown. A transcript being read
+    at this moment is waited for only briefly: its turn comes round again."""
+    for key, c in list(_ROLL.items()):
+        lk = _roll_lock(key)
+        if not lk.acquire(timeout=wait):
+            continue
+        try:
+            if _ROLL.get(key) is c:
+                conv_save(key, c)
+        finally:
+            lk.release()
+
+
+def _conv_saver():
+    n = 0
+    while True:
+        time.sleep(CONV_SAVE_S)
+        try:
+            with _Bg("conv_save"):
+                conv_save_all()
+                n += 1
+                if n % 30 == 1:                    # hourly: copies nobody has read in a fortnight
+                    for f in CONV_DIR.glob("*.jsonl"):
+                        if time.time() - f.stat().st_mtime > CONV_KEEP_S:
+                            f.unlink()
+        except Exception:
+            pass
+
+
 def _rollout_conv_one(path):
     key = str(path)
     with _roll_lock(key):
@@ -7328,6 +7661,8 @@ def _rollout_conv_locked(path, key):
     except OSError:
         return {"rows": [], "hidden": 0, "kinds": [], "ess": [], "ts": []}
     c = _ROLL.get(key)
+    if c is None:
+        c = conv_load(key, st)                     # what the server before this one read
     # A shrunken file, or a different inode, is a different file.
     if not c or c["ino"] != st.st_ino or st.st_size < c["off"]:
         c = {"rows": [], "hidden": 0, "off": 0, "ino": st.st_ino,
@@ -8226,7 +8561,8 @@ def _wait_watch():
     while True:
         time.sleep(WAIT_TICK)
         try:
-            wait_tick(time.time(), waiting_now())
+            with _Bg("wait_watch"):
+                wait_tick(time.time(), waiting_now())
         except Exception:
             pass                      # a measurement; never a reason to fail
 
@@ -8413,6 +8749,13 @@ PAGE = """<!doctype html>
   #manage .ver b { color: #e8e8ea; font-weight: 600; }
   #manage .names { color: #9a9aa0; font-size: .8rem; overflow-wrap: anywhere; margin: .15rem 0; }
   #manage .btns { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
+  #manage .hstate.amber, #manage .rows .h-amber span { color: #e0a84a; }
+  #manage .hstate.red, #manage .rows .h-red span { color: #e0705c; font-weight: 600; }
+  #manage .hstate.ok { color: #8fd18a; }
+  #cog.warn { box-shadow: 0 0 0 2px #e0a84a inset; }
+  #cog.bad { box-shadow: 0 0 0 2px #e0705c inset; }
+  #manage label.opt { display: flex; align-items: center; gap: .5rem; color: #e8e8ea; padding: .25rem 0; }
+  #manage label.opt input { width: 1.15rem; height: 1.15rem; flex: none; accent-color: var(--c-accent, #6aa9ff); }
   #manage button { font: inherit; font-size: .82rem; font-weight: 600; color: #fff;
                    background: #26262c; border: 1px solid #44444e; border-radius: 999px;
                    padding: .35rem .8rem; cursor: pointer; }
@@ -8592,6 +8935,18 @@ PAGE = """<!doctype html>
   /* What a tap on a card offers, on top of it. */
   .acts { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem;
           margin: -.1rem 0 .55rem; }
+  /* With a mouse and the width for it, at the right of the card's first
+     line and over it, not a row of their own above it: a click made the
+     card a line taller and moved every card below, and the next click
+     landed on a different one. On a phone there is not the width, and the
+     row stays. */
+  @media (min-width: 700px) and (pointer: fine) {
+    .sess { position: relative; }
+    .sess > .acts { position: absolute; top: .42rem; right: .6rem; z-index: 2; margin: 0;
+                    max-width: calc(100% - 1.2rem); justify-content: flex-end;
+                    background: inherit; border-radius: 10px; padding: .12rem 0 .12rem .7rem; }
+    .sess > .acts .q.why { text-align: right; }
+  }
   .acts button { font: inherit; font-size: .8rem; font-weight: 700; color: #fff;
                  padding: .38rem .85rem; border-radius: 999px; cursor: pointer;
                  background: rgba(0,0,0,.32); border: 1px solid rgba(255,255,255,.3);
@@ -9552,6 +9907,7 @@ async function refresh(quiet) {
   try {
     const r = await fetch("api/status");
     render(await r.json());
+    healthPeek().catch(() => {});      // at most once a minute: the cog's tint
   } catch (e) {
     // A timed refresh that misses -- a phone between networks -- says
     // nothing; the next one will do.
@@ -9582,6 +9938,7 @@ async function mgLoad(fresh) {
   try { j = await (await fetch("api/manage" + (fresh ? "?fresh=1" : ""), { cache: "no-store" })).json(); }
   catch (e) { mg.textContent = "could not ask the server: " + e; return; }
   mgDraw(j);
+  healthPeek(true);
   if (j.job && j.job.running) mgTimer = setTimeout(mgLoad, 2000);
 }
 function mgButton(agent, scope, text, off) {
@@ -9606,6 +9963,54 @@ function mgButton(agent, scope, text, off) {
     mgLoad();
   };
   return b;
+}
+// How the server itself is doing (docs/health.md): one line, the worst of
+// its checks, and the cog tinted when one is red -- so a server that is
+// slow or keeps dying is seen here, not first by a page that hangs. Asked
+// when the cog is opened and at most once a minute with the dashboard's own
+// refresh; never on a timer of its own.
+let healthAt = 0, healthLast = null;
+async function healthPeek(now) {
+  if (!now && Date.now() - healthAt < 60000) return;
+  healthAt = Date.now();
+  try { healthLast = await (await fetch("api/health", { cache: "no-store" })).json(); }
+  catch (e) { return; }
+  cog.classList.toggle("bad", healthLast.state === "red");
+  cog.classList.toggle("warn", healthLast.state === "amber");
+  if (!mg.hidden) healthDraw();
+}
+function healthDraw() {
+  const h = healthLast;
+  let box = document.getElementById("mghealth");
+  if (!h || !h.checks) { if (box) box.remove(); return; }
+  if (!box) { box = mgEl("div", "ag"); box.id = "mghealth"; box.dataset.agent = "health"; mg.prepend(box); }
+  box.textContent = "";
+  box.append(mgEl("h2", "", "Health"));
+  const say = (c) => c.what + ": " + c.value + (c.unit ? " " + c.unit : "");
+  const line = mgEl("div", "ver hstate " + h.state,
+    !h.minutes ? "no measurements yet \\u2014 the first is a minute after a start"
+      : h.state === "ok" ? "all within limits" : say(h.worst));
+  box.append(line);
+  const rows = mgEl("div", "rows");
+  for (const c of h.checks) {
+    const d = mgEl("div", "h-" + c.state);
+    d.append(mgEl("i", "", c.what), mgEl("span", "", c.value + (c.unit ? " " + c.unit : "")));
+    rows.append(d);
+  }
+  const l = h.last || {};
+  const extra = [];
+  if (l.conv_mb != null) extra.push("conversations in memory: " + l.conv_n + ", from " + l.conv_mb + " MB");
+  if (l.tx_mb != null) extra.push("transcripts on disk: " + l.tx_n + ", " + (l.tx_mb / 1000).toFixed(1) + " GB");
+  if (l.load != null) extra.push("machine load " + l.load + (l.avail_mb != null ? ", " + Math.round(l.avail_mb / 1000) + " GB free" : ""));
+  box.append(rows);
+  if (extra.length) box.append(mgEl("div", "names", extra.join(" \\u00b7 ")));
+  if (h.routes && h.routes.length)
+    box.append(mgEl("div", "names", "most time, last 10 min: " + h.routes.slice(0, 4).map((r) =>
+      r[0] + " " + r[1] + "\\u00d7 " + (r[2] / 1000).toFixed(1) + " s (worst " + (r[3] / 1000).toFixed(1)
+      + (r[4] != null ? ", working " + (r[4] / 1000).toFixed(1) : "") + ")").join(" \\u00b7 ")));
+  if (h.sessions && h.sessions.length)
+    box.append(mgEl("div", "names", "largest sessions: " + h.sessions.slice(0, 5).map((s) =>
+      "@" + s.name + " " + s.tx_mb + " MB transcript, " + s.rss_mb + " MB agent").join(" \\u00b7 ")));
 }
 function mgDraw(j) {
   mg.textContent = "";
@@ -9640,6 +10045,34 @@ function mgDraw(j) {
     }
     mg.append(box);
   }
+  // Not the server's but this browser's: what a session's page keeps ready
+  // of the sessions seen lately, for a swipe to one (see the session page,
+  // "recent sessions, kept ready"). Here because it costs this device its
+  // memory and its link, and this is where roost's switches are.
+  const dev = mgEl("div", "ag");
+  dev.dataset.agent = "device";
+  dev.append(mgEl("h2", "", "This device"));
+  const lab = mgEl("label", "opt"), pre = mgEl("input");
+  pre.type = "checkbox"; pre.id = "mgpre";
+  try { pre.checked = localStorage.getItem("roost.pre") !== "0"; } catch (e) {}
+  pre.onchange = () => {
+    try {
+      if (pre.checked) localStorage.removeItem("roost.pre");
+      else {
+        localStorage.setItem("roost.pre", "0");
+        // And what this tab was keeping; a session's page drops its own.
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith("roost.snap.")) sessionStorage.removeItem(k);
+        }
+      }
+    } catch (e) {}
+  };
+  lab.append(pre, " keep recent sessions ready for a swipe");
+  dev.append(lab, mgEl("div", "names", "the 5 sessions last seen, each for an hour, are loaded behind the one on "
+    + "screen and kept up, so a swipe to one shows it at once. Off, nothing is loaded ahead: a swipe opens an "
+    + "empty page that then fills in."));
+  mg.append(dev);
   const foot = mgEl("div", "foot");
   const again = mgEl("button", "", "check again");
   again.type = "button"; again.id = "mgcheck";
@@ -9647,6 +10080,7 @@ function mgDraw(j) {
   foot.append(again, mgEl("span", "", "only idle sessions are restarted, each on the conversation it is in"));
   mg.append(foot);
   // A restart that has just finished changed what the cards say.
+  healthDraw();
   if (!busy && mg.dataset.busy === "1") refresh(true);
   mg.dataset.busy = busy ? "1" : "";
 }
@@ -10706,6 +11140,25 @@ __SCROLLCSS__
           overscroll-behavior: contain;
           transition: transform .3s cubic-bezier(.2,.85,.25,1); }
   #hist.roost-pull { transition: none; }      /* follow the finger, no easing */
+  /* A sweep across it is the page's to follow (the next session comes in
+     beside it); up and down stays the browser's scroll. Something inside
+     that scrolls sideways is its own scroller, and keeps its own. */
+  #hist { touch-action: pan-y pinch-zoom; }
+  /* While it is off to one side the page must not grow to hold it: a phone
+     then zooms out to fit, and everything shrinks under the finger. */
+  html.sw-on, html.sw-on body { overflow-x: clip; }
+  #hist.sw-drag, #swpane.sw-drag { transition: none; }
+  #hist.sw-anim, #swpane.sw-anim { transition: transform .18s ease-out; }
+  /* The session a sweep is bringing in, beside the conversation and moving
+     with it: the same box, so what is drawn in it sits where the page that
+     opens next will draw it. Its rules are the conversation's own --
+     :is(#hist,#swpane) below. */
+  #swpane { position: fixed; left: 0; width: 100%; box-sizing: border-box;
+            overflow: hidden; padding: .5rem .6rem; background: var(--c-bg);
+            display: none; z-index: 2; will-change: transform;
+            box-shadow: 0 0 0 1px var(--c-line); }     /* where one ends and the other begins */
+  #swpane.on { display: block; }
+  #swpane .swwait { display: block; padding: 1.2rem .4rem; color: var(--c-muted); font-style: normal; }
   /* The message box under the transcript. A flex item rather than fixed,
      so the transcript above it stops where it starts; --kb lifts it over a
      phone keyboard that covers the page without resizing it. */
@@ -10776,6 +11229,7 @@ __SCROLLCSS__
   #goalobj { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
              white-space: nowrap; color: var(--c-text); }
   #goalobj.none { color: var(--c-muted); font-style: italic; }
+  #goalobj.lost { color: var(--c-clay); white-space: normal; }     /* asked for, not set: all of it, on two lines if need be */
   #goalbar.nogoal .glabel, #goalbar.nogoal #goalobj { display: none; }
   #goalst { flex: none; font-size: .72rem; font-weight: 700; padding: .12rem .55rem;
             border-radius: 999px; border: 1px solid var(--c-line-strong); color: var(--c-text);
@@ -10785,24 +11239,45 @@ __SCROLLCSS__
              white-space: nowrap; color: var(--c-clay); font-size: .78rem; }
   #goalst.busy { animation: goalbusy 1s ease-in-out infinite alternate; }
   @keyframes goalbusy { from { opacity: 1; } to { opacity: .45; } }
-  #goalst.st-active { color: #8fd19e; border-color: #3f7a4f; }
+  #goalst.st-active, #goalst.st-persistent { color: #8fd19e; border-color: #3f7a4f; }
+  #goalst.arm { color: #fff; background: #8a2f22; border-color: #c05a45; }
+  /* Set goal, beside a goal the agent proposes. */
+  .goaloffer { display: inline-flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: .2rem 0 .5rem;
+               vertical-align: middle; font-family: inherit; white-space: normal; }
+  .goaloffer button { font-size: .75rem; font-weight: 700; padding: .22rem .7rem; color: #8fd19e;
+                      border-color: #3f7a4f; background: var(--c-bg); }
+  .goaloffer button.busy { animation: goalbusy 1s ease-in-out infinite alternate; }
+  .goaloffer button:disabled { cursor: default; }
+  .goaloffer .gonote { font-size: .75rem; color: var(--c-muted); }
+  .goaloffer .gonote.bad { color: var(--c-clay); }
+  #goalobj { cursor: pointer; }
+  /* All of the goal, opened by a tap on the line that cuts it. */
+  #goalfull { font-size: .85rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+              color: var(--c-text); background: var(--c-raised); border: 1px solid var(--c-line);
+              border-radius: 8px; padding: .5rem .65rem; margin: .3rem 0 .45rem;
+              max-height: 40vh; overflow-y: auto; }
   #goalst.st-paused, #goalst.st-stalled, #goalst.st-budgetlimited, #goalst.st-budgetlimited,
   #goalst.st-limited { color: var(--c-clay); border-color: var(--c-clay); }
   #goalst.st-complete, #goalst.st-completed { color: var(--c-accent); border-color: var(--c-accent); }
   #goalset { flex: none; padding: .15rem .6rem; font-size: .75rem; }
-  #hist .e.mark.goal span { color: var(--c-accent); }
+  :is(#hist,#swpane) .e.mark.goal span { color: var(--c-accent); }
   /* codex asking: each question, its options as buttons. */
-  #hist .e.ask .who { color: var(--c-clay); }
-  #hist .qs .q { margin: .2rem 0 .8rem; }
-  #hist .qs .q p { margin: 0 0 .4rem; font-weight: 600; }
-  #hist .qopt { display: block; width: 100%; text-align: left; margin: .25rem 0;
+  :is(#hist,#swpane) .e.ask .who { color: var(--c-clay); }
+  :is(#hist,#swpane) .qs .q { margin: .2rem 0 .8rem; }
+  :is(#hist,#swpane) .qs .q p { margin: 0 0 .4rem; font-weight: 600; }
+  :is(#hist,#swpane) .qopt { display: block; width: 100%; text-align: left; margin: .25rem 0;
                 padding: .45rem .7rem; border-radius: 8px; font-size: .88rem;
                 font-weight: 500; background: var(--c-raised); color: var(--c-text);
                 border: 1px solid var(--c-line-strong); cursor: pointer; }
-  #hist .qopt:hover { border-color: var(--c-accent); }
-  #hist .qopt.picked { border-color: var(--c-accent); color: var(--c-accent); }
+  :is(#hist,#swpane) .qopt:hover { border-color: var(--c-accent); }
+  :is(#hist,#swpane) .qopt.picked { border-color: var(--c-accent); color: var(--c-accent); }
   #askbar { margin-bottom: .4rem; font-size: .8rem; }
   #askbar.elsewhere #askstate { color: var(--c-clay); }
+  /* Swept away towards the next session: the conversation slides off the
+     way the finger went while the next page loads. */
+  #hist.leave-r, #hist.leave-l { transition: transform .22s ease-in, opacity .22s ease-in; opacity: 0; }
+  #hist.leave-r { transform: translateX(40%); }
+  #hist.leave-l { transform: translateX(-40%); }
   /* The other thread of a codex split screen: a way across, beside the name. */
   header a.thr { font-size: .74rem; padding: .12rem .5rem; border-radius: 999px;
                  border: 1px solid var(--c-line-strong); color: var(--c-accent);
@@ -10886,24 +11361,24 @@ __SCROLLCSS__
            font-size: .85rem; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
   /* Sent from the box and not yet in the transcript: the writer's side of a
      chat, right-aligned in the reading column, until the agent records it. */
-  /* Selectors carry #hist:not(.x) and .e so they outrank the reading view's
-     "#hist:not(.detailed) .user", which otherwise put them back on the left. */
-  #hist:not(.none) .e.user.pending { width: fit-content; max-width: min(85%, 40rem);
+  /* Selectors carry :is(#hist,#swpane):not(.x) and .e so they outrank the reading view's
+     ":is(#hist,#swpane):not(.detailed) .user", which otherwise put them back on the left. */
+  :is(#hist,#swpane):not(.none) .e.user.pending { width: fit-content; max-width: min(85%, 40rem);
                         margin: .5rem max(0px, calc((100% - 46rem) / 2)) .5rem auto;
                         background: none; opacity: .85; }
-  body.mid #hist:not(.none) .e.user.pending { margin-right: max(0px, calc((100% - 64rem) / 2)); }
-  body.wide #hist:not(.none) .e.user.pending { margin-right: 0; }
-  #hist:not(.none) .e.user.pending .md { background: var(--c-raised); border-radius: 10px;
+  body.mid :is(#hist,#swpane):not(.none) .e.user.pending { margin-right: max(0px, calc((100% - 64rem) / 2)); }
+  body.wide :is(#hist,#swpane):not(.none) .e.user.pending { margin-right: 0; }
+  :is(#hist,#swpane):not(.none) .e.user.pending .md { background: var(--c-raised); border-radius: 10px;
                             border: 1px dashed var(--c-line-strong); padding: .45rem .7rem; }
   /* Passed over: a later message got in and this one never did. */
-  #hist .e.user.pending.lost { opacity: .6; cursor: pointer; }
-  #hist .e.user.pending.lost .md { border-color: var(--c-clay); text-decoration: line-through;
+  :is(#hist,#swpane) .e.user.pending.lost { opacity: .6; cursor: pointer; }
+  :is(#hist,#swpane) .e.user.pending.lost .md { border-color: var(--c-clay); text-decoration: line-through;
                                    text-decoration-color: rgba(217,119,87,.6); }
-  #hist .e.user.pending.lost::before { content: "not received · send it again · tap to dismiss";
+  :is(#hist,#swpane) .e.user.pending.lost::before { content: "not received · send it again · tap to dismiss";
                                        color: var(--c-clay); }
-  #hist .e.user.pending::before { content: "queued"; display: block; text-align: right;
+  :is(#hist,#swpane) .e.user.pending::before { content: "queued"; display: block; text-align: right;
                                 font-size: .7rem; color: var(--c-muted); margin-bottom: .15rem; }
-  #hist .e.user.pending.sending::before { content: "sending…"; }
+  :is(#hist,#swpane) .e.user.pending.sending::before { content: "sending…"; }
   #term { flex: 1 1 auto; border: 0; width: 100%; display: block; }
   /* Behind the web view the terminal stays laid out at the size it will
      have when shown -- the whole area under the header -- only invisible.
@@ -10924,9 +11399,9 @@ __SCROLLCSS__
   /* What is left in the bar belongs to the session; the meta text takes the
      space the width buttons used to sit in. */
   #meta { margin-left: auto; }
-  #hist > * { max-width: 46rem; margin-inline: auto; }
-  body.mid #hist > * { max-width: 64rem; }
-  body.wide #hist > * { max-width: none; margin-inline: 0; }
+  :is(#hist,#swpane) > * { max-width: 46rem; margin-inline: auto; }
+  body.mid :is(#hist,#swpane) > * { max-width: 64rem; }
+  body.wide :is(#hist,#swpane) > * { max-width: none; margin-inline: 0; }
 
   /* What this session has put on the clipboard, above the conversation.
      Yellow while it is waiting for you; purple once that route sends by
@@ -10995,28 +11470,28 @@ __SCROLLCSS__
            font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
   /* Machinery is hidden until asked for. In a real session that is 2452 of
      2823 entries -- the transcript is unreadable with them in. */
-  #hist:not(.noise) .e[data-k="tool"],
-  #hist:not(.noise) .e[data-k="out"],
-  #hist:not(.noise) .e[data-k="env"],
-  #hist:not(.noise) .e[data-k="think"] { display: none; }
+  :is(#hist,#swpane):not(.noise) .e[data-k="tool"],
+  :is(#hist,#swpane):not(.noise) .e[data-k="out"],
+  :is(#hist,#swpane):not(.noise) .e[data-k="env"],
+  :is(#hist,#swpane):not(.noise) .e[data-k="think"] { display: none; }
   /* Reading view, the default: no summary line, no disclosure arrow, no
      border and no rounding -- plain blocks of text butted together, each
      keeping a background colour so you can still see where a turn starts.
      Assistant text sits on the page's own black. "detailed" restores the
      transcript chrome. */
-  #hist:not(.detailed) .e > summary { display: none; }
+  :is(#hist,#swpane):not(.detailed) .e > summary { display: none; }
   /* Auto at the sides, not 0: this outranks the column rule above, and a
      plain 0 took its centring away, so answers sat at the window's left
      edge while the messages and the box stayed in the middle. */
-  #hist:not(.detailed) .e { border: 0; border-radius: 0; margin: 0 auto; }
-  #hist:not(.detailed) .e .md { padding: .1rem .6rem .5rem; }
-  #hist:not(.detailed) .e pre { padding: .5rem .7rem;
+  :is(#hist,#swpane):not(.detailed) .e { border: 0; border-radius: 0; margin: 0 auto; }
+  :is(#hist,#swpane):not(.detailed) .e .md { padding: .1rem .6rem .5rem; }
+  :is(#hist,#swpane):not(.detailed) .e pre { padding: .5rem .7rem;
       /* Prose, not console: the monospace grid is for the terminal, and
          this is the part you sit and read. */
       font: .95rem/1.68 var(--c-read); font-weight: 350;
       color: var(--c-read-ink); }
-  #hist:not(.detailed) .asst { background: var(--c-bg); }
-  #hist:not(.detailed) .asst pre, #hist:not(.detailed) .asst .md { color: var(--c-text); }
+  :is(#hist,#swpane):not(.detailed) .asst { background: var(--c-bg); }
+  :is(#hist,#swpane):not(.detailed) .asst pre, :is(#hist,#swpane):not(.detailed) .asst .md { color: var(--c-text); }
   /* A person's turn as a bubble against the right edge, the way the web
      conversation reads: the band across the full width made every question
      look like a section heading. Text inside stays left-aligned — only the
@@ -11025,12 +11500,12 @@ __SCROLLCSS__
      to announce itself as the moment someone spoke. */
   /* auto at the sides, as for the answers: 0 took the column's centring
      away, and the bubble, right-aligned inside, sat at the window's left. */
-  #hist:not(.detailed) .user { background: none; margin: 1.45rem auto; }
-  #hist:not(.detailed) .user .md,
-  #hist:not(.detailed) .user pre { background: var(--c-raised);
+  :is(#hist,#swpane):not(.detailed) .user { background: none; margin: 1.45rem auto; }
+  :is(#hist,#swpane):not(.detailed) .user .md,
+  :is(#hist,#swpane):not(.detailed) .user pre { background: var(--c-raised);
       color: var(--c-text); border-radius: 16px; padding: .5rem .85rem;
       width: fit-content; max-width: 85%; margin-left: auto; }
-  #hist:not(.detailed) .asst { margin-bottom: .3rem; }
+  :is(#hist,#swpane):not(.detailed) .asst { margin-bottom: .3rem; }
   #noiselab, #noiselab2, #noiselab3 { font-size: .72rem; color: #9a9aa6; display: flex;
               align-items: center; gap: .3rem; }
   #noiselab input, #noiselab2 input, #noiselab3 input { margin: 0; }
@@ -11401,9 +11876,48 @@ hist.addEventListener("click", (e) => {
   if (!w) window.location = a.href;          // actually blocked: go there
 });
 let atBottom = true;
+// A page that opens on its kept copy (snapShow) is held at the end of the
+// conversation while it settles. Where it is scrolled to says nothing then:
+// the copy is put up before the fonts and the text size are in, and grows
+// under a position worked out too early. Taken for "scrolled up", that left
+// a session swiped to 400px short of its end, and each later draw
+// faithfully kept it there.
+//
+// Held only against growth: a move with nothing having changed size is
+// somebody's -- a finger, a key, a jump the page itself makes -- and ends
+// it, as does the few seconds a page takes to settle.
+let pinEnd = false, pinH = 0, pinC = 0;
+const histToEnd = () => {
+  hist.scrollTop = hist.scrollHeight;
+  pinH = hist.scrollHeight; pinC = hist.clientHeight;
+};
+const pinGrown = () => hist.scrollHeight !== pinH || hist.clientHeight !== pinC;
+const offEnd = () => hist.scrollHeight - hist.scrollTop - hist.clientHeight;
+for (const ev of ["touchstart", "wheel", "mousedown", "keydown"])
+  hist.addEventListener(ev, () => { pinEnd = false; }, { passive: true });
+function holdEnd(ms) {
+  pinEnd = true;
+  histToEnd();
+  const until = Date.now() + ms;
+  const step = () => {
+    if (!pinEnd) return;
+    if (offEnd() > 1) { if (pinGrown()) histToEnd(); else pinEnd = false; }
+    if (Date.now() > until) { pinEnd = false; return; }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
 hist.addEventListener("scroll", () => {
-  atBottom = hist.scrollTop + hist.clientHeight >= hist.scrollHeight - 40;
+  if (pinEnd && offEnd() > 1 && !pinGrown()) pinEnd = false;
+  atBottom = pinEnd || hist.scrollTop + hist.clientHeight >= hist.scrollHeight - 40;
 });
+// At the end, it stays at the end when the room for it changes: the line
+// above the message box appearing, the box growing, a phone's keyboard
+// coming up each take a strip off the bottom, and what was the last line
+// was left that far under it until the next refresh -- 31px, on every load.
+if (window.ResizeObserver) new ResizeObserver(() => {
+  if (pinEnd) histToEnd(); else if (atBottom) hist.scrollTop = hist.scrollHeight;
+}).observe(hist);
 const PAGE = 150;            // messages pulled per scroll-up
 const QUICK = 30;            // the first load: a screenful
 // Resolved once the web view first has something on it.
@@ -11415,6 +11929,7 @@ const firstPaint = new Promise((r) => { firstPaintDone = r; });
 // and what you were reading stays put.
 let first = null;
 let more = 0, loadingOlder = false;
+let shownHtml = null;        // what the server sent that is on the page now
 
 let lastTotal = -1;
 
@@ -11427,7 +11942,8 @@ async function findTranscript() {
       document.querySelectorAll("span.r").forEach((e) => {
         if (e.textContent === "no transcript found") e.remove();
       });
-      hist.innerHTML = "";
+      // What is kept from the last visit stays up until the real thing is in.
+      if (!hist.dataset.snap) { hist.innerHTML = ""; shownHtml = null; }
       lastTotal = -1;
       first = null;
     }
@@ -11447,6 +11963,7 @@ async function tick(force) {
   if (!FILE) {
     if (hist.querySelector(":scope > em.notx")) { showPending(); return; }
     hist.innerHTML = '<em class="notx">no transcript for this session</em>';
+    shownHtml = null;
     firstPaintDone();
     showPending();          // a new session's messages still show, queued
     return;
@@ -11474,16 +11991,47 @@ async function tick(force) {
     if (j.error) { meta.textContent = j.error; return; }
     const open = new Set();
     hist.querySelectorAll("details.e").forEach((d, i) => { if (d.open) open.add(i); });
-    const had = hist.querySelector("details.e") !== null;
-    hist.innerHTML = j.html;
-    if (had) hist.querySelectorAll("details.e").forEach((d, i) => {
-      if (open.has(i)) d.open = true;
-    });
-    typeset(hist);
-    applyDetailed();   // the reading view re-opens what the refresh replaced
-    applyAll();        // an explicit expand/collapse survives the refresh
+    // Not what a kept copy had open: that was drawn before this page's
+    // controls were touched, and its entries are not these.
+    const had = !hist.dataset.snap && hist.querySelector("details.e") !== null;
+    delete hist.dataset.snap;
+    // The screenful a first load brings is what is kept for the next visit
+    // (snapPut): a later, longer window is not, it is too much to keep.
+    if (first === null && typeof snapPut === "function" && preOn())
+      snapPut(VIEW, { file: FILE, html: j.html, total: j.total || 0, flags: snapFlags() });
+    // What is already up is left alone: put up again it is the same to
+    // read, but everything in it is new -- a flash on a phone, a selection
+    // lost, and the kept copy a page opens on looked "refreshed" a moment
+    // after it appeared, by the answer that only confirmed it.
+    // And what is only longer is added to, not rebuilt: the older entries
+    // that follow a first screenful go in above it, new ones below. Each
+    // entry is rendered on its own, so when the text on the page is the
+    // end (or the start) of what came, the rest is whole entries.
+    const part = shownHtml && j.html.length > shownHtml.length
+      ? (j.html.endsWith(shownHtml) ? "above" : j.html.startsWith(shownHtml) ? "below" : "") : "";
+    if (part) {
+      const t = document.createElement("template");
+      t.innerHTML = part === "above" ? j.html.slice(0, j.html.length - shownHtml.length)
+                                     : j.html.slice(shownHtml.length);
+      hist.querySelectorAll(".user.pending").forEach((e) => e.remove());   // showPending puts them back, last
+      if (part === "above") hist.prepend(t.content); else hist.append(t.content);
+      shownHtml = j.html;
+      typeset(hist);     // only what is new: what it has done it leaves alone
+      applyDetailed();
+      applyAll();
+    } else if (j.html !== shownHtml) {
+      shownHtml = j.html;
+      hist.innerHTML = j.html;
+      if (had) hist.querySelectorAll("details.e").forEach((d, i) => {
+        if (open.has(i)) d.open = true;
+      });
+      typeset(hist);
+      applyDetailed();   // the reading view re-opens what the refresh replaced
+      applyAll();        // an explicit expand/collapse survives the refresh
+    }
     showPending();     // at once, so they do not blink out
     settlePending();   // then against what the transcript recorded
+    goalOffers();      // a goal the agent proposes gets its Set goal button
     // First load lands on the tail; remember where that window starts so
     // every later poll asks for the same anchor onwards.
     lastTotal = j.total || 0;
@@ -11498,7 +12046,7 @@ async function tick(force) {
     meta.textContent = (j.total || 0) + " items"
       + (more ? " · " + more + " older" : "")
       + (hid && !noiseBox.checked ? " · " + hid + " hidden" : "");
-    if (atBottom) hist.scrollTop = hist.scrollHeight;
+    if (pinEnd) histToEnd(); else if (atBottom) hist.scrollTop = hist.scrollHeight;
   } catch (e) { meta.textContent = "disconnected"; }
 }
 
@@ -11513,7 +12061,7 @@ async function older() {
   const before = hist.scrollHeight, top = hist.scrollTop;
   first = Math.max(0, first - PAGE);
   await tick(true);
-  hist.scrollTop = top + (hist.scrollHeight - before);
+  if (pinEnd) histToEnd(); else hist.scrollTop = top + (hist.scrollHeight - before);
   loadingOlder = false;
 }
 hist.addEventListener("scroll", () => {
@@ -11667,6 +12215,143 @@ const START = new URLSearchParams(location.search).get("tab") === "term"
 // which are const and would still be in the dead zone further up.
 applyDetailed();
 show(START);
+
+// ------------------------------------------------- recent sessions, kept ready
+// A swipe to another session opened an empty page that then loaded: a second
+// or two of nothing on a phone, for a session looked at a minute ago. So the
+// conversations of the sessions seen lately are kept in this tab, and kept
+// up while the page is open -- the screenful a first load would bring, the
+// same request. A page opened on one of them draws it at once, then loads
+// as it always did; a swipe shows it coming in under the finger.
+//
+// Kept as what the server sent, not as pages left running behind this one:
+// a session's page claims its terminal, and claiming takes it from whoever
+// is reading it -- five pages in the background would take five terminals
+// from another device. (The browser's own prerendering would do just that,
+// and is off wherever a debugger is attached, so no test could see it work.)
+//
+// Bounded, so a phone is not made to carry it: the PRE_MAX sessions seen
+// most recently, each for PRE_AGE after it was last looked at, and nothing
+// larger than PRE_CAP. In sessionStorage -- this tab's, gone with it. Which
+// sessions were seen is in localStorage, a name and a time each, since a
+// card opens in a tab of its own. The dashboard's cog turns it off
+// (roost.pre = "0"): then nothing is fetched or kept, and a swipe opens
+// the empty page it used to.
+const PRE_MAX = 5, PRE_AGE = 3600e3, PRE_CAP = 400000, PRE_EVERY = 20000;
+const SNAP = "roost.snap.";
+function preOn() {
+  try { return localStorage.getItem("roost.pre") !== "0"; } catch (e) { return false; }
+}
+// {view: when last looked at}, the hour's only.
+function preSeen() {
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem("roost.seen") || "{}") || {}; } catch (e) {}
+  const now = Date.now(), fresh = {};
+  for (const k of Object.keys(all))
+    if (typeof all[k] === "number" && now - all[k] < PRE_AGE && now >= all[k] - 60000) fresh[k] = all[k];
+  return fresh;
+}
+function preMark() {
+  const seen = preSeen();
+  seen[VIEW] = Date.now();
+  const keep = {};
+  Object.keys(seen).sort((a, b) => seen[b] - seen[a]).slice(0, PRE_MAX + 1)
+    .forEach((k) => { keep[k] = seen[k]; });
+  try { localStorage.setItem("roost.seen", JSON.stringify(keep)); } catch (e) {}
+}
+// The sessions to keep ready: not this one, newest first.
+function preOthers() {
+  const seen = preSeen();
+  return Object.keys(seen).filter((k) => k !== VIEW)
+    .sort((a, b) => seen[b] - seen[a]).slice(0, PRE_MAX);
+}
+// Drawn with the page's own switches, so it is only good under the same ones.
+function snapFlags() { return (mdBox.checked ? "m" : "-") + (noiseBox.checked ? "n" : "-"); }
+function snapDrop(view) { try { sessionStorage.removeItem(SNAP + view); } catch (e) {} }
+function snapGet(view) {
+  if (!preOn() || !(view === VIEW || preOthers().includes(view))) return null;
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SNAP + view) || "null");
+    return s && typeof s.html === "string" && s.flags === snapFlags() ? s : null;
+  } catch (e) { return null; }
+}
+function snapPut(view, s) {
+  const v = JSON.stringify(s);
+  if (v.length > PRE_CAP) { snapDrop(view); return; }
+  try { sessionStorage.setItem(SNAP + view, v); }
+  catch (e) { snapPrune(true); }           // full: start over rather than keep half
+}
+// Out with whatever is no longer among the sessions kept: seen over an hour
+// ago, pushed out by newer ones, or all of it once this is turned off.
+function snapPrune(all) {
+  const keep = all || !preOn() ? [] : preOthers().concat([VIEW]);
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(SNAP) && !keep.includes(k.slice(SNAP.length))) sessionStorage.removeItem(k);
+    }
+  } catch (e) {}
+}
+// What the page does to a conversation it has just put up.
+function histDress(el) {
+  typeset(el);
+  if (!detBox.checked) el.querySelectorAll("details.e").forEach((d) => { d.open = true; });
+}
+// This page's own copy, up before anything is asked of the server. Only for
+// a session seen within the hour -- asked before this visit is written down.
+(function snapShow() {
+  snapPrune();
+  if (!preOn()) return;
+  const s = preSeen()[VIEW] ? snapGet(VIEW) : null;
+  preMark();
+  if (!s || (FILE && s.file !== FILE)) return;
+  hist.innerHTML = s.html;
+  shownHtml = s.html;
+  hist.dataset.snap = "1";
+  histDress(hist);
+  holdEnd(6000);
+})();
+// Kept up behind the page: each of the others is asked how long its
+// conversation is now -- sixty bytes -- and fetched again only when that
+// has changed. One at a time, never while the page is hidden, and not on a
+// connection its owner has asked to be spared.
+(function preKeep() {
+  const files = {};                        // view -> {file, at}: where its transcript is
+  let busy = false;
+  const ask = async (url) => (await fetch(url, { cache: "no-store" })).json();
+  async function one(view) {
+    let f = files[view];
+    if (!f || Date.now() - f.at > 300e3) {
+      const j = await ask("api/transcript?name=" + encodeURIComponent(view));
+      f = files[view] = { file: j.file || "", at: Date.now() };
+    }
+    if (!f.file) { snapDrop(view); return; }
+    const base = "api/codex?file=" + encodeURIComponent(f.file);
+    const old = snapGet(view);
+    if (old && old.file === f.file && (await ask(base + "&count=1" + convArg())).total === old.total) return;
+    const j = await ask(base + "&items=" + QUICK + "&md=" + (mdBox.checked ? "1" : "0") + convArg());
+    if (j.error || typeof j.html !== "string") { delete files[view]; return; }
+    snapPut(view, { file: f.file, html: j.html, total: j.total || 0, flags: snapFlags() });
+  }
+  async function round() {
+    if (busy || document.hidden) return;
+    snapPrune();
+    // Only where there is a swipe to be ready for: with a mouse a session
+    // is opened from the dashboard, in a tab that has none of this.
+    if (!COARSE) return;
+    if (!preOn() || (navigator.connection && navigator.connection.saveData)) return;
+    busy = true;
+    for (const view of preOthers()) { try { await one(view); } catch (e) {} }
+    busy = false;
+  }
+  firstPaint.then(() => setTimeout(round, 1200));
+  setInterval(round, PRE_EVERY);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    if (preOn()) preMark();                // looked at again: its hour starts over
+    round();
+  });
+})();
 
 // Scroll the terminal to the newest output. xterm.js keeps its own scrolling
 // viewport inside the iframe, so this reaches into that element directly
@@ -12422,8 +13107,26 @@ function sayGrow() {
   const h = sayText.scrollHeight + 2;
   sayText.style.height = sayVal() && h > min + 1.5 ? h + "px" : "";
 }
+// With nothing in the box the button is not dead: it says "Keep going" and
+// sends that -- what is said to an agent that has stopped more often than
+// anything else, and on a phone it was a word to type and then a button.
+// Not while the session is waiting on a question: there it would be an
+// answer to the question, and the server would refuse it anyway. And not
+// while it is working: it is going, and the button is then a plain Send,
+// greyed until there is something typed to send.
+const KEEP_GOING = "Keep going";
+var ASK_STATE = "";              // what the session last said it is doing
+function sayEmpty() {
+  return !(sayVal().trim() || sayPics.length || (comments && comments.length));
+}
+function sayKeep() {
+  return sayEmpty() && ASK_STATE !== "working" && ASK_STATE !== "waiting";
+}
 function sayReady() {
-  saySend.disabled = !(sayVal().trim() || sayPics.length || (comments && comments.length));
+  const keep = sayKeep();
+  saySend.textContent = keep ? KEEP_GOING : "Send";
+  saySend.classList.toggle("keep", keep);
+  saySend.disabled = sayEmpty() && !keep;
 }
 function saveDraft() {
   try { localStorage.setItem(DRAFT, sayVal()); } catch (e) {}
@@ -12483,7 +13186,62 @@ function goalShowPending() {
   goalSt.classList.add("busy");
   goalSt.disabled = true;
 }
+// The whole goal, under the line, on a tap: the line has room for a dozen
+// words of it and a goal is a paragraph.
+const goalFull = document.createElement("div");
+goalFull.id = "goalfull";
+goalFull.className = "gone";
+document.getElementById("statusrow").after(goalFull);
+goalObj.addEventListener("click", () => {
+  if (!goalObj.dataset.full) return;
+  goalFull.textContent = goalObj.dataset.full;
+  goalFull.classList.toggle("gone");
+});
+goalFull.addEventListener("click", () => goalFull.classList.add("gone"));
+// Persistent mode, codex 0.180's own goal: there is no goal to pause, so
+// the button stops the turn -- Escape, what its terminal takes -- and, once
+// stopped, sends "Keep going". Which of the two it offers follows what the
+// session is doing, asked every few seconds (pollAsk).
+let goalArm = 0;
+function goalPerDraw() {
+  if (goalSt.dataset.status !== "persistent" || goalArm || goalSt.classList.contains("busy")) return;
+  const working = ASK_STATE === "working";
+  goalSt.textContent = "persistent " + (working ? "\\u23f8" : "\\u25b6");
+  goalSt.disabled = ASK_STATE === "waiting";
+  goalSt.title = working ? "stop what it is working on (Escape, as in the terminal). Persistent mode stays on."
+    : "send \\u201cKeep going\\u201d: it works on, in persistent mode";
+}
+async function goalPerTap() {
+  const post = async (url, body) => {
+    try {
+      const j = await (await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
+                                          body: body ? JSON.stringify(body) : undefined })).json();
+      return j.error || "";
+    } catch (e) { return String(e); }
+  };
+  if (ASK_STATE === "working") {
+    // A second tap: this stops work that may have been hours in the doing.
+    if (!goalArm) {
+      goalSt.textContent = "stop it?";
+      goalSt.classList.add("arm");
+      goalArm = setTimeout(() => { goalArm = 0; goalSt.classList.remove("arm"); goalPerDraw(); }, 5000);
+      return;
+    }
+    clearTimeout(goalArm); goalArm = 0;
+    goalSt.classList.remove("arm");
+    goalSt.classList.add("busy"); goalSt.disabled = true; goalSt.textContent = "stopping\\u2026";
+    const err = await post("api/interrupt?name=" + encodeURIComponent(NAME));
+    goalNote(err ? "not stopped: " + err : "stopped \\u2014 \\u25b6 or Keep going resumes");
+  } else {
+    goalSt.classList.add("busy"); goalSt.disabled = true; goalSt.textContent = "resuming\\u2026";
+    const err = await post("api/say?name=" + encodeURIComponent(NAME) + SAY_SIDE, { text: "Keep going", images: [] });
+    if (err) goalNote("not sent: " + err);
+  }
+  // The page learns what it is doing from the server, not from the tap.
+  setTimeout(async () => { await pollAsk(); goalSt.classList.remove("busy"); goalPerDraw(); }, 2500);
+}
 goalSt.onclick = async () => {
+  if (goalSt.dataset.status === "persistent") { goalPerTap(); return; }
   const from = goalSt.dataset.status || "";
   const act = goalAction(from);
   if (!act || goalPending) return;
@@ -12506,18 +13264,105 @@ goalSt.onclick = async () => {
     if (!goalPending) clearInterval(poll);
   }, 1500);
 };
+// A goal the agent proposes, taken up in one click (docs/goals.md, rules
+// 7-10). Asked to improve the goal it answers with the line to type --
+// "/goal <words>" in a block of code -- and that had to be copied into the
+// message box and sent. Each such piece of an answer gets a Set goal button
+// beside it, which sends exactly what is shown.
+//
+// Looked for after every draw of the conversation, in the agent's answers
+// only, and marked so it is found once. In a code block the text is the
+// block's, without the copy button drawn into it.
+var GOAL_NOW = null;             // what the goal line last learned (refreshGoal)
+const GOAL_WORDS = /^\\/goal\\s+(?!(pause|resume|clear|edit)\\s*$)\\S/;
+function goalOffers() {
+  if (KIND !== "codex") return;
+  const textOf = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll("button, .goaloffer").forEach((b) => b.remove());
+    return c.textContent.trim();
+  };
+  for (const el of hist.querySelectorAll(".e.asst .md pre, .e.asst .md code, .e.asst .md p")) {
+    if (el.dataset.goal || el.closest("[data-goal]") || el.closest(".user")) continue;
+    if (el.tagName === "P" && el.querySelector("code")) continue;      // its code is asked on its own
+    const text = textOf(el);
+    if (!GOAL_WORDS.test(text)) continue;
+    el.dataset.goal = "1";
+    const wrap = document.createElement("span");
+    wrap.className = "goaloffer";
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = "Set goal";
+    b.title = "send this as the goal: " + text.slice(0, 200);
+    const note = document.createElement("span");
+    note.className = "gonote";
+    b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); goalTake(text, b, note); };
+    wrap.append(b, note);
+    if (el.tagName === "PRE") el.after(wrap); else el.append(" ", wrap);
+  }
+}
+async function goalTake(text, b, note) {
+  const say = async (t) => {
+    try {
+      const j = await (await fetch("api/say?name=" + encodeURIComponent(NAME) + SAY_SIDE, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: t, images: [] }) })).json();
+      return j.error || "";
+    } catch (e) { return String(e); }
+  };
+  const done = (t, bad) => {
+    b.disabled = false; b.classList.remove("busy"); b.textContent = "Set goal";
+    note.textContent = t; note.classList.toggle("bad", !!bad);
+  };
+  b.disabled = true; b.classList.add("busy"); b.textContent = "setting\\u2026";
+  note.textContent = ""; note.classList.remove("bad");
+  await refreshGoal();                       // as the record is now, not as it was
+  const st = GOAL_NOW || {};
+  // No goal, and this codex has a persistent mode that is off: its /goal
+  // switches the mode, and the words are the task sent after.
+  if (!st.goal && st.persistent === false) {
+    note.textContent = "turning on persistent mode\\u2026";
+    let err = await say("/goal");
+    if (err) { done("not set: " + err, true); return; }
+    let on = false;
+    for (let i = 0; i < 10 && !on; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      await refreshGoal();
+      on = !!(GOAL_NOW && GOAL_NOW.persistent === true);
+    }
+    if (!on) { done("persistent mode did not come on \\u2014 the goal was not sent", true); return; }
+  }
+  const err = await say(text);
+  if (err) { done("not set: " + err, true); return; }
+  done("sent \\u2014 the goal line says whether codex set it");
+  setTimeout(refreshGoal, 2500);
+  setTimeout(refreshGoal, 8000);
+  setTimeout(() => tick(), 1500);
+}
 async function refreshGoal() {
   if (KIND !== "codex") return;
   try {
     const j = await (await fetch("api/goal?name=" + encodeURIComponent(NAME), { cache: "no-store" })).json();
+    GOAL_NOW = j;
     const g = j.goal;
-    goalObj.textContent = g ? g.objective : "none set";
+    // Asked for and not set: said, and left up. codex took the words as a
+    // message, and with nothing here the page looked as if no one had asked.
+    const lost = !g && j.asked ? j.asked : null;
+    // codex 0.180's own "goal": persistent mode, on. No goal record goes
+    // with it -- the task is whatever it was sent -- so the mode is what is
+    // shown, with the "/goal ..." last sent as the task when there was one.
+    const per = !g && j.persistent === true;
+    goalObj.textContent = g ? g.objective
+      : per ? (lost ? lost.objective : "on \\u2014 it works at what it is sent until done")
+      : lost ? "no goal set \\u2014 codex took \\u201c/goal " + lost.objective.slice(0, 40)
+               + (lost.objective.length > 40 ? "\\u2026" : "") + "\\u201d as a plain message"
+      : "none set";
+    goalObj.classList.toggle("lost", !!lost && !per);
     // The state, as a button ahead of the objective (tacked on after it,
     // "(paused)" was what a long objective's ellipsis cut off). It says what
     // the goal is and what a tap does: active pauses, paused or stalled or
     // out of budget resumes -- codex's own /goal pause and /goal resume.
     // Complete has nothing to toggle, so it is a plain tag.
-    const st = g ? (g.status || "active") : "";
+    const st = g ? (g.status || "active") : per ? "persistent" : "";
     if (goalPending) {
       if (st === goalPending.from && Date.now() < goalPending.until) { goalShowPending(); return; }
       if (st === goalPending.from)
@@ -12531,16 +13376,49 @@ async function refreshGoal() {
     goalSt.textContent = st ? st + (act === "pause" ? " \\u23f8" : act === "resume" ? " \\u25b6" : "") : "";
     goalSt.disabled = !act;
     goalSt.title = act ? (act === "pause" ? "pause the goal (/goal pause)" : "resume the goal (/goal resume)") : "";
-    goalObj.title = g ? g.objective : "";
-    goalObj.classList.toggle("none", !g);
+    if (per) goalPerDraw();
+    goalObj.title = g || per ? "tap to read all of it" : lost
+      ? "This codex sets no goal from /goal and some words: its /goal switches persistent mode, and the task is "
+        + "what is sent after. Tap to read what was sent."  : "";
+    // All of it, for the tap that opens it (docs/goals.md, rule 2).
+    goalObj.dataset.full = g ? g.objective : lost ? lost.objective : "";
+    if (!goalFull.classList.contains("gone")) goalFull.textContent = goalObj.dataset.full;
+    if (!goalObj.dataset.full) goalFull.classList.add("gone");
+    goalObj.classList.toggle("none", !g && !lost && !per);
     // No goal: just the button. "goal none set" took half a phone's line
     // from what the session is doing, and said nothing the button does not.
-    goalBar.classList.toggle("nogoal", !g);
-    document.getElementById("goalset").textContent = g ? "change" : "set goal";
+    goalBar.classList.toggle("nogoal", !g && !lost && !per);
+    // The button: change a goal there is; switch persistent mode on where
+    // that is what this codex has (it took "/goal ..." as a message, so it
+    // is one of those); otherwise start "/goal " in the box.
+    const set = document.getElementById("goalset");
+    set.dataset.mode = !g && lost && !per ? "per" : "";
+    set.textContent = g ? "change" : per ? "" : set.dataset.mode ? "turn on persistent mode" : "set goal";
+    set.classList.toggle("gone", per);
     goalBar.classList.remove("gone");
   } catch (e) {}
 }
-document.getElementById("goalset").onclick = () => {
+document.getElementById("goalset").onclick = async (e) => {
+  const set = e.currentTarget;
+  if (set.dataset.mode === "per") {
+    // Bare "/goal": what codex's own terminal takes to switch it on, and
+    // it takes it while working too. Then asked until its record says so.
+    set.disabled = true; set.textContent = "turning on\\u2026";
+    try {
+      const j = await (await fetch("api/say?name=" + encodeURIComponent(NAME) + SAY_SIDE, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: "/goal", images: [] }) })).json();
+      if (j.error) goalNote("not sent: " + j.error);
+    } catch (err) { goalNote("not sent: " + err); }
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      await refreshGoal();
+      if (set.classList.contains("gone")) break;
+    }
+    set.disabled = false;
+    refreshGoal();
+    return;
+  }
   const had = sayVal().replace(/^\\/goal\\s*/, "");
   sayText.value = "/goal " + had;
   sayGrow(); sayReady(); saveDraft();
@@ -12926,14 +13804,17 @@ loadSaid();
 // again at once, and a second message sent meanwhile waits its turn here
 // rather than being refused or crossing the first on the way in.
 let sayChain = Promise.resolve();
-function saySubmit() {
-  const box = sayVal();
+function saySubmit(keep) {
+  // keep: the button was pressed on an empty box. Only the button -- Enter
+  // in an empty box sends nothing, as before: it is too easy to press.
+  const box = keep && sayKeep() ? KEEP_GOING : sayVal();
   // The comments go with it, all of them, as the one message.
   const cms = comments.slice();
   const text = cmtCompose(box, cms);
   if (!(text.trim() || sayPics.length)) return;
   if (cms.length) { comments = []; cmtSave(); cmtDraw(); }
-  if (typeof sentRemember === "function") sentRemember(box);
+  // Recalled with Up is what was typed; "Keep going" has its button.
+  if (typeof sentRemember === "function" && box !== KEEP_GOING) sentRemember(box);
   const pics = sayPics;
   const sent = { text: text.trim(), t: Date.now() / 1000,
                  images: pics.map((p) => p.path.split("/").pop()) };
@@ -12951,7 +13832,9 @@ function saySubmit() {
   const unsend = (msg) => {
     if (mine) { sayPending = sayPending.filter((x) => x !== mine); mine.el.remove(); }
     if (!sayVal() && !sayPics.length) {
-      sayText.value = box; sayGrow(); saveDraft();
+      // What was typed comes back to be sent again; "Keep going" was not
+      // typed, and the button still says it.
+      sayText.value = box === KEEP_GOING && keep ? "" : box; sayGrow(); saveDraft();
       sayPics = pics; drawPics(); sayReady();
     }
     // Not sent: the comments come back, ahead of any added since.
@@ -12971,9 +13854,14 @@ function saySubmit() {
       // A slash command is run, not said: it leaves no bubble and no
       // message in the conversation. Say it went, or it looks lost.
       if (!mine) {
-        sayNote("sent " + text.trim().split(/\\s+/)[0] + " -- a command, so it shows no bubble");
+        // Not "a command" for a codex goal: whether codex takes it as one
+        // is for the goal line above to say, once codex has recorded it.
+        const asGoal = KIND === "codex" && /^\\/goal\\s+\\S/.test(text.trim());
+        sayNote(asGoal ? "sent -- the goal line says whether codex set it"
+                       : "sent " + text.trim().split(/\\s+/)[0] + " -- a command, so it shows no bubble");
         setTimeout(() => sayNote(""), 6000);
         setTimeout(refreshGoal, 2500);
+        if (asGoal) setTimeout(refreshGoal, 8000);
       } else sayNote("");
       setTimeout(() => tick(), 1500);
       setTimeout(() => tick(), 4000);
@@ -12983,7 +13871,7 @@ function saySubmit() {
   });
 }
 
-sayForm.addEventListener("submit", (e) => { e.preventDefault(); saySubmit(); });
+sayForm.addEventListener("submit", (e) => { e.preventDefault(); saySubmit(true); });
 sayText.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" || e.isComposing) return;
   if (e.ctrlKey || e.metaKey || (!COARSE && !e.shiftKey)) {
@@ -13129,6 +14017,9 @@ async function pollAsk() {
   const waiting = a.state === "waiting";
   const approval = waiting && a.kind === "codex" && !!a.command;
   askBar.classList.toggle("waiting", waiting);
+  ASK_STATE = a.state || "";
+  sayReady();                    // "Keep going" is not offered over a question, or over work
+  if (typeof goalPerDraw === "function") goalPerDraw();     // nor a stop to a session that has stopped
   askState.textContent = waiting ? (a.text || "waiting for you")
                                  : (ASK_WORDS[a.state] || "");
   // The other panel has the keyboard: say so before a message is written
@@ -13176,6 +14067,7 @@ setInterval(pollAsk, 5000);
 // A hold rather than a distance, because the end is where a flick lands.
 // The whole page reloads: that also finds the transcript again, which a
 // re-render of the old one would not, and the draft survives in storage.
+var rowSwiping = false;          // a sweep across is under way: see rowSwipe
 (function histPull() {
   const MAX = 76, DAMP = .34, TRIP = 46, HOLD_MS = 1200, HOLD_PX = 10;
   const hint = document.getElementById("pull");
@@ -13199,6 +14091,10 @@ setInterval(pollAsk, 5000);
     y0 = atEnd() ? e.touches[0].clientY : null;
   }, { passive: true });
   hist.addEventListener("touchmove", (e) => {
+    // A sweep across has the conversation (rowSwipe): it moves it sideways
+    // with the same transform, and a thumb's few pixels of rise at the end
+    // of the history must not arm a refresh under it.
+    if (rowSwiping) { if (pull) reset(); y0 = null; return; }
     if (y0 === null) return;
     const dy = e.touches[0].clientY - y0;
     if (dy >= 0 || !atEnd()) { if (pull) reset(); return; }
@@ -13221,6 +14117,233 @@ setInterval(pollAsk, 5000);
   };
   hist.addEventListener("touchend", release, { passive: true });
   hist.addEventListener("touchcancel", release, { passive: true });
+})();
+
+// A finger swept across the conversation goes to the next session: from
+// right to left for the row after this one on the dashboard, as a page is
+// turned, and from left to right for the row before. (It was first built
+// the other way round, from a description that said "swipe right".)
+// On a phone every other way round is back to the dashboard, find the card,
+// open it -- three taps and a page for what is one thought, "the next one".
+//
+// A row is the sessions of one folder, as on the dashboard, and the one
+// landed on is the one last shown there or last swiped to: a row whose
+// codex was the one being worked with comes back as its codex. The same
+// record the dashboard keeps (roost.rowcur), so the two agree.
+//
+// A sweep, not a scroll: flat, begun away from the screen's edges (the
+// browser's own back gesture lives there), with nothing selected, and not
+// inside something that itself scrolls sideways -- a wide table or a block
+// of code must still be read to its end.
+//
+// And under the finger from its first pixels, as the pull at the end of the
+// history is: the conversation moves with it and the next session's comes
+// in beside it (#swpane) -- its kept copy if it is one of those kept ready
+// (snapGet), its name over an empty page if not. Decided only on release,
+// by how far it went or how fast; short of that it slides back, so a sweep
+// begun by mistake is undone by letting go. It used to be judged whole,
+// after the finger had left: nothing moved, then the page went blank.
+//
+// Which session is next has to be known before the finger asks, so the
+// dashboard's rows are fetched once the page is up and again each minute,
+// and kept for the page that opens next (roost.rows). A sweep made before
+// they are known is still judged whole, and asks then.
+(function rowSwipe() {
+  const EDGE = 24, SLOP = 12, FLAT = 1.5, GO = 90, FLICK = 50, FLICK_MS = 260, OUT_MS = 190;
+  const ROWS = "roost.rows", ROWS_EVERY = 60000;
+  let start = null, drag = null, going = false, pane = null, cards = null;
+  const sideways = (el) => {
+    for (; el && el !== hist; el = el.parentElement) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        const o = getComputedStyle(el).overflowX;
+        if (o === "auto" || o === "scroll") return true;
+      }
+    }
+    return false;
+  };
+
+  // ---- the rows
+  try { cards = (JSON.parse(sessionStorage.getItem(ROWS) || "null") || {}).cards || null; } catch (e) {}
+  async function rowsFetch() {
+    const j = await (await fetch("api/status", { cache: "no-store" })).json();
+    if (!Array.isArray(j)) return;
+    // Only what the rows are made of, and only what has a page to go to.
+    cards = j.filter((c) => c && c.href).map((c) => (
+      { name: c.name, label: c.label, href: c.href, dir: c.dir, kind: c.kind, state: c.state }));
+    try { sessionStorage.setItem(ROWS, JSON.stringify({ cards: cards })); } catch (e) {}
+  }
+  const rowsQuietly = () => { if (!document.hidden) rowsFetch().catch(() => {}); };
+  firstPaint.then(() => setTimeout(rowsQuietly, 600));
+  setInterval(rowsQuietly, ROWS_EVERY);
+  // Rows as the dashboard draws them. {to, ...} for the session a step
+  // lands on; {end} when there is no row that way; null while unknown.
+  function neighbour(step) {
+    if (!cards) return null;
+    const keys = [], by = {};
+    for (const c of cards) {
+      const key = c.dir || ("card:" + c.name);
+      if (!by[key]) { by[key] = []; keys.push(key); }
+      by[key].push(c);
+    }
+    const mine = "t?name=" + NAME;
+    const at = keys.findIndex((k) => by[k].some((c) => c.href === mine));
+    const key = at < 0 ? undefined : keys[at + step];
+    if (!key) return { end: at < 0 ? "this session is not on the dashboard"
+                                  : step > 0 ? "this is the last row" : "this is the first row" };
+    let cur = {};
+    try { cur = JSON.parse(localStorage.getItem("roost.rowcur") || "{}") || {}; } catch (e) {}
+    const down = (c) => (c.kind === "codex" ? c.state !== "running" : c.state === "dead");
+    const to = by[key].find((c) => c.name === cur[key]) || by[key].find((c) => !down(c)) || by[key][0];
+    return { to: to, key: key, hereKey: keys[at], here: by[keys[at]].find((c) => c.href === mine), cur: cur };
+  }
+  function leave(n, step) {
+    // Where it lands is that row's last used from now on, and this row's
+    // is the session being left.
+    n.cur[n.key] = n.to.name;
+    if (n.here) n.cur[n.hereKey] = n.here.name;
+    try { localStorage.setItem("roost.rowcur", JSON.stringify(n.cur)); } catch (e) {}
+    meta.textContent = (step > 0 ? "\\u2192 @" : "\\u2190 @") + (n.to.label || n.to.name);
+  }
+
+  // ---- what comes in beside the conversation
+  function paneFor(to) {
+    if (!pane) {
+      pane = document.createElement("div");
+      pane.id = "swpane";
+      pane.setAttribute("aria-hidden", "true");
+      document.body.appendChild(pane);
+    }
+    const r = hist.getBoundingClientRect();
+    pane.style.top = r.top + "px";
+    pane.style.height = r.height + "px";
+    pane.style.fontSize = getComputedStyle(hist).fontSize;
+    pane.className = ["detailed", "noise"].filter((c) => hist.classList.contains(c)).join(" ");
+    const view = (/[?&]name=([A-Za-z0-9_-]+)/.exec(to.href) || [])[1] || "";
+    const s = view ? snapGet(view) : null;
+    const stamp = s ? view + "|" + s.total + "|" + s.flags : "";
+    if (!s) {
+      const em = document.createElement("em");
+      em.className = "swwait";
+      em.textContent = "@" + (to.label || to.name) + " \\u2026";
+      pane.replaceChildren(em);
+    } else if (pane.dataset.stamp !== stamp) {
+      pane.innerHTML = s.html;           // what the server rendered, as tick() puts it up
+      histDress(pane);
+    }
+    pane.dataset.stamp = stamp;
+    pane.dataset.kept = s ? "1" : "";
+    pane.classList.add("on");
+    pane.scrollTop = pane.scrollHeight;  // a conversation opens on its end
+  }
+  const place = (x) => {
+    hist.style.transform = x ? "translateX(" + x + "px)" : "";
+    if (pane && drag && drag.n && drag.n.to)
+      pane.style.transform = "translateX(" + (drag.step * drag.w + x) + "px)";
+  };
+  const settle = () => {
+    rowSwiping = false;
+    drag = null;
+    document.documentElement.classList.remove("sw-on");
+    hist.classList.remove("sw-drag", "sw-anim");
+    hist.style.transform = "";
+    if (pane) { pane.classList.remove("on", "sw-drag", "sw-anim"); pane.style.transform = ""; }
+  };
+  // The finger is off: the rest of the way, or back.
+  function finish(go) {
+    const d = drag;
+    if (!d) return;
+    for (const el of [hist, pane]) if (el) { el.classList.remove("sw-drag"); el.classList.add("sw-anim"); }
+    if (go) {
+      going = true;
+      leave(d.n, d.step);
+      place(-d.step * d.w);
+      // Asked for now, not when the slide is over: the slide goes on while
+      // the page is fetched, and what is on screen stays until it is in.
+      window.location = d.n.to.href;
+      return;
+    }
+    place(0);
+    // In the bar, where the item count is: it says something for a
+    // moment and the next look at the conversation puts the count back.
+    if (d.n && d.n.end && Math.abs(d.x) >= GO * .25) meta.textContent = d.n.end;
+    setTimeout(() => { if (drag === d) settle(); }, OUT_MS);
+  }
+
+  hist.addEventListener("touchstart", (e) => {
+    start = null;
+    if (going || drag || e.touches.length !== 1) return;
+    // Zoomed in, a drag across is how the page is moved about.
+    if (window.visualViewport && window.visualViewport.scale > 1.01) return;
+    const t = e.touches[0];
+    if (t.clientX < EDGE || t.clientX > window.innerWidth - EDGE) return;
+    if (sideways(e.target)) return;
+    start = { x: t.clientX, y: t.clientY, at: Date.now() };
+  }, { passive: true });
+  hist.addEventListener("touchmove", (e) => {
+    if (!start || going) return;
+    if (e.touches.length !== 1) { start = null; if (drag) finish(false); return; }
+    const t = e.touches[0], dx = t.clientX - start.x, dy = t.clientY - start.y;
+    if (!drag) {
+      if (Math.abs(dy) > SLOP && Math.abs(dy) >= Math.abs(dx)) { start = null; return; }   // a scroll
+      if (Math.abs(dx) < SLOP || Math.abs(dx) < FLAT * Math.abs(dy)) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) { start = null; return; }
+      const step = dx < 0 ? 1 : -1;      // right to left: the next one, as a page is turned
+      const n = neighbour(step);
+      if (!n) return;                    // rows not known yet: judged on release, below
+      rowSwiping = true;
+      drag = { step: step, n: n, w: window.innerWidth, x: 0 };
+      document.documentElement.classList.add("sw-on");
+      hist.classList.remove("sw-anim");
+      hist.classList.add("sw-drag");
+      if (n.to) { paneFor(n.to); pane.classList.remove("sw-anim"); pane.classList.add("sw-drag"); }
+    }
+    // Only the way it set out; and with no row that way, a little give
+    // and no more, as the end of a list has.
+    let x = drag.step > 0 ? Math.min(0, dx) : Math.max(0, dx);
+    if (!drag.n.to) x *= .22;
+    drag.x = x;
+    place(x);
+  }, { passive: true });
+  hist.addEventListener("touchcancel", () => { start = null; if (drag && !going) finish(false); }, { passive: true });
+  hist.addEventListener("touchend", (e) => {
+    const s = start;
+    start = null;
+    if (!s || going || !e.changedTouches.length) return;
+    const t = e.changedTouches[0], dx = t.clientX - s.x, dy = t.clientY - s.y;
+    const far = Math.abs(dx) >= GO || (Math.abs(dx) >= FLICK && Date.now() - s.at < FLICK_MS);
+    if (drag) { finish(!!drag.n.to && far && (dx < 0) === (drag.step > 0)); return; }
+    // Before the rows were known nothing followed the finger: the sweep is
+    // judged whole, as it used to be, and the rows asked for now.
+    if (cards || !far || Math.abs(dx) < FLAT * Math.abs(dy)) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    rowGo(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  // And the browser must let it be: zoomed in, the conversation takes
+  // every touch again, as it did before a sweep meant anything.
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", () => {
+    hist.style.touchAction = window.visualViewport.scale > 1.01 ? "auto" : "";
+  });
+  // Come back to from the browser's history, a page is as it was left:
+  // half way off the screen.
+  window.addEventListener("pageshow", (e) => { if (e.persisted) { going = false; settle(); } });
+
+  async function rowGo(step) {
+    going = true;
+    try { await rowsFetch(); } catch (e) {}
+    const n = neighbour(step);
+    if (!n || !n.to) {
+      going = false;
+      if (!n) sayNote("could not ask which session is next", true);
+      else meta.textContent = n.end;
+      return;
+    }
+    leave(n, step);
+    document.documentElement.classList.add("sw-on");
+    hist.classList.add(step > 0 ? "leave-l" : "leave-r");     // off the way the finger went
+    window.location = n.to.href;
+  }
 })();
 
 const diag = document.getElementById("diag");
@@ -14061,6 +15184,291 @@ def transcript_for(n, cmd):
     return hist
 
 
+# ------------------------------------------------------------------ health
+# What roost measures about itself: docs/health.md is the spec, and this
+# keeps to it. The server had been at 160% of a core at rest, a minute of
+# every restart unusable, and crashed three times in a row, with nothing
+# written down anywhere: each was found by whoever was using it.
+#
+# Counters, added to as a request finishes, and one line a minute. Nothing
+# here reads a transcript, takes a lock a request takes, or looks at another
+# thread: sampling the threads' stacks from outside the interpreter is what
+# crashed it. Every part is inside its own try -- a measurement must not be
+# what breaks.
+HEALTH_FILE = Path.home() / ".roost" / "health.jsonl"
+HEALTH_MAX = 2 << 20
+HEALTH_SIZES_S = 1800             # transcripts and sessions: twice an hour
+_H = {"req": 0, "slow": 0, "routes": {}, "bg": {}, "lines": 0}
+_H_SIZES = {}                     # the last tx_mb / tx_n, carried between
+
+
+def health_route(path):
+    """A request's route, for counting: the path with what is asked for cut
+    off, so there are a few dozen at most and nothing private in them."""
+    parts = (path or "").split("?", 1)[0].split("/")
+    r = ("/api/" + parts[2]) if len(parts) > 2 and parts[1] == "api" else "/" + (parts[1] if len(parts) > 1 else "")
+    return r if len(r) <= 32 and all(c.isalnum() or c in "/-_." for c in r) else "/other"
+
+
+def health_write(o):
+    try:
+        try:
+            if HEALTH_FILE.stat().st_size > HEALTH_MAX:
+                os.replace(HEALTH_FILE, str(HEALTH_FILE) + ".old")
+        except OSError:
+            pass
+        fd = os.open(str(HEALTH_FILE), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, (json.dumps(o, separators=(",", ":")) + "\n").encode())
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def health_req(path, secs, cpu=0.0):
+    """A request has finished: count it. Two dictionary updates.
+
+    cpu is the processor time its own thread used. Beside how long it took,
+    that says whether a slow request was working or waiting -- on a lock,
+    the disk, or its turn at the interpreter -- which the time alone could
+    not: polls that take 3 ms run by themselves were taking a second each
+    in the live server, and nothing said which of the two it was."""
+    try:
+        r = health_route(path)
+        rs = _H["routes"]
+        if r not in rs and len(rs) >= 60:
+            r = "/other"
+        e = rs.get(r)
+        if e is None:
+            e = rs[r] = [0, 0.0, 0.0, 0.0]
+        e[0] += 1
+        _H["req"] += 1
+        if r == "/term":
+            return                # a terminal's relay is open for as long as the terminal is
+        e[1] += secs
+        e[3] += cpu
+        if secs > e[2]:
+            e[2] = secs
+        if secs > 1:
+            _H["slow"] += 1
+        if secs > 5 and _H["lines"] < 20:
+            _H["lines"] += 1
+            health_write({"t": int(time.time()), "slow": r, "ms": int(secs * 1000)})
+    except Exception:
+        pass
+
+
+class _Bg:
+    """`with _Bg("name"):` around one turn of a background loop: the CPU it
+    used is added to that loop's count for the minute."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __enter__(self):
+        self.t = time.thread_time()
+
+    def __exit__(self, *a):
+        try:
+            _H["bg"][self.name] = _H["bg"].get(self.name, 0.0) + time.thread_time() - self.t
+        except Exception:
+            pass
+        return False
+
+
+def _proc_mb(pid):
+    try:
+        return int(Path("/proc/%d/statm" % pid).read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1e6
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def _tree_mb(pid, left=200):
+    """Memory of a process and what it started, in MB."""
+    total, todo = 0.0, [pid]
+    while todo and left > 0:
+        p = todo.pop()
+        left -= 1
+        total += _proc_mb(p)
+        try:
+            todo += [int(x) for x in Path("/proc/%d/task/%d/children" % (p, p)).read_text().split()]
+        except (OSError, ValueError):
+            pass
+    return total
+
+
+def health_line(now, up, secs, lag, cpu_secs):
+    """This minute's line, from the counters -- which it empties."""
+    routes, bg = _H["routes"], _H["bg"]
+    _H["routes"], _H["bg"] = {}, {}
+    req, slow = _H["req"], _H["slow"]
+    _H["req"] = _H["slow"] = _H["lines"] = 0
+    top = sorted(routes.items(), key=lambda kv: kv[1][1], reverse=True)[:5]
+    o = {"t": int(now), "up": int(up), "lag_ms": int(lag * 1000),
+         "cpu": round(cpu_secs / max(secs, 1e-6), 3), "rss_mb": int(_proc_mb(os.getpid())),
+         "threads": _thr.active_count(), "req": req, "slow": slow,
+         "routes": {k: [v[0], int(v[1] * 1000), int(v[2] * 1000), int(v[3] * 1000)] for k, v in top},
+         "bg": {k: round(v / max(secs, 1e-6), 4) for k, v in bg.items()},
+         "conv_n": len(_ROLL)}
+    try:
+        o["conv_mb"] = int(sum(c.get("off", 0) for c in list(_ROLL.values())) / 1e6)
+        o["load"] = float(Path("/proc/loadavg").read_text().split()[0])
+        for line in Path("/proc/meminfo").read_text().splitlines()[:5]:
+            if line.startswith("MemAvailable:"):
+                o["avail_mb"] = int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+    o.update(_H_SIZES)
+    return o
+
+
+def health_sizes():
+    """Transcripts on disk, and each running session's own: twice an hour.
+    The only part that looks at the disk, and it only asks sizes."""
+    n = size = 0
+    for root, pat in ((CODEX_DIR, "rollout-*.jsonl"), (CLAUDE_PROJECTS, "*.jsonl")):
+        try:
+            for f in root.rglob(pat):
+                try:
+                    size += f.stat().st_size
+                    n += 1
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    _H_SIZES.update(tx_mb=int(size / 1e6), tx_n=n)
+    sess = {}
+
+    def add(label, pid, path):
+        if not pid:
+            return
+        try:
+            tx = path.stat().st_size / 1e6 if path else 0.0
+        except OSError:
+            tx = 0.0
+        conv = (_ROLL.get(str(path)) or {}).get("off", 0) / 1e6 if path else 0.0
+        sess[label] = {"tx_mb": int(tx), "rss_mb": int(_tree_mb(pid)), "conv_mb": int(conv)}
+    for name in list(FOLDERS):
+        try:
+            rec = claude_proc(name)
+            sid = rec.get("sessionId") if rec else None
+            add(name + SUFFIX, rec.get("pid") if rec else 0, claude_path(sid) if sid else None)
+        except Exception:
+            pass
+    try:
+        terms = term_entries()
+    except Exception:
+        terms = []
+    for e in terms:
+        try:
+            t = e["name"][len("term:"):]
+            pid, _ = _agent_proc(Path.home() / ".dtach" / t, "codex")
+            ref = transcript_for(t, (Path.home() / ".dtach" / (t + ".cmd")).read_text()) if pid else ""
+            add(t, pid, _codex_path(ref.split("file=", 1)[1]) if "file=" in ref else None)
+        except Exception:
+            pass
+    health_write({"t": int(time.time()), "sessions": sess})
+
+
+def _health_loop():
+    started = time.time()
+    health_write({"t": int(started), "start": os.getpid()})
+    last, cpu0, lag, sized = started, sum(os.times()[:2]), 0.0, 0.0
+    while True:
+        t0 = time.monotonic()
+        time.sleep(1)
+        lag = max(lag, time.monotonic() - t0 - 1)
+        now = time.time()
+        if now - last < 60:
+            continue
+        try:
+            cpu1 = sum(os.times()[:2])
+            health_write(health_line(now, now - started, now - last, lag, cpu1 - cpu0))
+            last, cpu0, lag = now, cpu1, 0.0
+            # Not in the first minutes: a start is when everything else asks too.
+            if now - started > 300 and now - sized > HEALTH_SIZES_S:
+                sized = now
+                with _Bg("health_sizes"):
+                    health_sizes()
+        except Exception:
+            last = now
+
+
+# What counts as unhealthy: (amber, red), from docs/health.md.
+HEALTH_LIMITS = {"lag_ms": (250, 1000), "cpu": (0.5, 1.0), "rss_mb": (1500, 3000), "slow": (5, 30),
+                 "starts": (3, 6), "crashes": (1, 3), "tx_mb": (200, 1000), "sess_rss_mb": (2000, 6000)}
+
+
+def _health_state(key, v):
+    amber, red = HEALTH_LIMITS[key]
+    return "red" if v > red or (key in ("starts", "crashes") and v >= red) else \
+           "amber" if v > amber or (key in ("starts", "crashes") and v >= amber) else "ok"
+
+
+def health_report(now=None):
+    """The last hour, for the dashboard: each check with its number and its
+    state, the worst of them, and the sessions that are large."""
+    now = now or time.time()
+    lines = []
+    for p in (str(HEALTH_FILE) + ".old", str(HEALTH_FILE)):
+        try:
+            with open(p, "rb") as fh:
+                fh.seek(0, 2)
+                at = max(0, fh.tell() - (256 << 10))
+                fh.seek(at)
+                # Begun part way through the file, the first line is a piece of one.
+                for raw in fh.read().split(b"\n")[1 if at else 0:]:
+                    o = _jobj(raw) if raw else None
+                    if o and isinstance(o.get("t"), (int, float)):
+                        lines.append(o)
+        except OSError:
+            pass
+    hour = [o for o in lines if now - o["t"] <= 3600]
+    mins = [o for o in hour if "lag_ms" in o]
+    ten = [o for o in mins if now - o["t"] <= 600]
+    num = lambda o, k: o[k] if isinstance(o.get(k), (int, float)) else 0
+    starts = [o for o in hour if "start" in o]
+    # A start with no "stop" written before it: the server before it died.
+    crashes, prev = 0, None
+    for o in lines:
+        if "start" in o:
+            if prev is not None and "stop" not in prev and now - o["t"] <= 3600:
+                crashes += 1
+        if "start" in o or "stop" in o or "lag_ms" in o:
+            prev = o
+    sess = next((o["sessions"] for o in reversed(lines) if isinstance(o.get("sessions"), dict)), {})
+    big_tx = max([num(v, "tx_mb") for v in sess.values() if isinstance(v, dict)] or [0])
+    big_rss = max([num(v, "rss_mb") for v in sess.values() if isinstance(v, dict)] or [0])
+    last = mins[-1] if mins else {}
+    checks = [
+        ("lag_ms", "slowest wake-up, last 10 min", max([num(o, "lag_ms") for o in ten] or [0]), "ms"),
+        ("cpu", "CPU, last 10 min", round(sum(num(o, "cpu") for o in ten) / len(ten), 2) if ten else 0, "of a core"),
+        ("rss_mb", "memory", num(last, "rss_mb"), "MB"),
+        ("slow", "requests over 1 s, last 10 min", sum(num(o, "slow") for o in ten), ""),
+        ("starts", "starts, last hour", len(starts), ""),
+        ("crashes", "of those, after a crash", crashes, ""),
+        ("tx_mb", "largest session transcript", big_tx, "MB"),
+        ("sess_rss_mb", "largest session's agent memory", big_rss, "MB"),
+    ]
+    out = [{"key": k, "what": w, "value": v, "unit": u, "state": _health_state(k, v)} for k, w, v, u in checks]
+    order = {"ok": 0, "amber": 1, "red": 2}
+    worst = max(out, key=lambda c: order[c["state"]]) if out else None
+    routes = {}
+    for o in ten:
+        for k, v in (o.get("routes") or {}).items():
+            if isinstance(v, list) and len(v) in (3, 4):
+                r = routes.setdefault(k, [0, 0, 0, 0])
+                r[0] += v[0]; r[1] += v[1]; r[2] = max(r[2], v[2])
+                r[3] += v[3] if len(v) == 4 else 0
+    top = sorted(sess.items(), key=lambda kv: num(kv[1], "tx_mb") if isinstance(kv[1], dict) else 0, reverse=True)[:8]
+    return {"state": worst["state"] if worst else "ok", "worst": worst, "checks": out, "minutes": len(mins),
+            "last": {k: last.get(k) for k in ("up", "threads", "req", "conv_mb", "conv_n", "tx_mb", "tx_n",
+                                                 "load", "avail_mb", "bg")},
+            "routes": sorted(([k] + v for k, v in routes.items()), key=lambda r: r[2], reverse=True)[:6],
+            "sessions": [dict(v, name=k) for k, v in top if isinstance(v, dict)]}
+
+
 def with_nonce(page, extra=""):
     """(page, policy): the page's own <script> and <style> tags carry a fresh
     nonce, and only they may run. Everything a page shows from a file or a
@@ -14154,6 +15562,7 @@ class Handler(BaseHTTPRequestHandler):
     def _guarded(self, fn):
         """One bad input answers 500; it never drops the connection with
         nothing said, and never takes a page down for everyone."""
+        t0, c0 = time.perf_counter(), time.thread_time()
         try:
             fn()
         except (BrokenPipeError, ConnectionResetError):
@@ -14165,6 +15574,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"error": type(e).__name__}))
             except OSError:
                 pass
+        finally:
+            # How long it took, counted by route (docs/health.md).
+            health_req(getattr(self, "path", ""), time.perf_counter() - t0, time.thread_time() - c0)
 
     def _get(self):
         if not good_host(self.headers):
@@ -14179,10 +15591,20 @@ class Handler(BaseHTTPRequestHandler):
         # that is not a top-level visit to the dashboard itself is somebody
         # else's page spending this server's time or memory as you.
         site = (self.headers.get("Sec-Fetch-Site") or "").lower()
-        if site and site not in ("same-origin", "none") and not (
-                (self.headers.get("Sec-Fetch-Mode") or "").lower() == "navigate"
-                and self.path in ("/", "/index.html")):
-            self._send(403, json.dumps({"error": "cross-site request refused"}))
+        if site and site not in ("same-origin", "none") and page_visit(self.headers, self.path):
+            # Let in, and written down: which browsers arrive this way, and
+            # for what, is how the rule above came to be -- and how it will
+            # be known if it should change again.
+            refused_log(self.headers, self.path, let=True)
+        elif site and site not in ("same-origin", "none"):
+            refused_log(self.headers, self.path)
+            self._send(403, json.dumps({
+                "error": "cross-site request refused",
+                # Said on the page, since the page is all a phone shows:
+                # what was asked for, and what the browser said of it.
+                "asked": self.path.split("?", 1)[0][:80], "site": site[:20],
+                "mode": (self.headers.get("Sec-Fetch-Mode") or "")[:20],
+                "dest": (self.headers.get("Sec-Fetch-Dest") or "")[:20]}))
             return
         if self.path in ("/", "/index.html"):
             # Escaped for a script element, not merely for HTML: pane
@@ -14727,6 +16149,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, json.dumps(repo_tree()))
         elif self.path.startswith("/api/remote"):
             self._send(200, json.dumps(remote_repos("fresh=1" in self.path)))
+        elif self.path == "/api/health":
+            # How the server itself is doing, over the last hour: docs/health.md.
+            self._send(200, json.dumps(health_report()))
         elif self.path.startswith("/api/waited"):
             # How long sessions sat waiting on a person: over the last
             # `hours` (default 24), by session, and the latest waits.
@@ -14807,16 +16232,19 @@ class Handler(BaseHTTPRequestHandler):
             if not n or not all(c.isalnum() or c in "-_" for c in n):
                 self._send(400, json.dumps({"error": "bad name"}))
                 return
-            goal = None
+            # asked: a "/goal <words>" sent since, that no goal came of.
+            # persistent: codex's persistent mode, on or off (null: not said).
+            goal = asked = persistent = None
             try:
                 cmd = (Path.home() / ".dtach" / (n + ".cmd")).read_text()
                 ref = transcript_for(n, cmd)
                 p = _codex_path(ref.split("file=", 1)[1]) if "file=rollout-" in ref else None
                 if p is not None:
-                    goal = goal_of_file(p)
+                    goal, asked = goal_state(p)
+                    persistent = codex_persistent(p)
             except OSError:
                 pass
-            self._send(200, json.dumps({"goal": goal}))
+            self._send(200, json.dumps({"goal": goal, "asked": asked, "persistent": persistent}))
         elif self.path.startswith("/api/draft"):
             from urllib.parse import parse_qs, urlparse
             n = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
@@ -15189,6 +16617,41 @@ class Handler(BaseHTTPRequestHandler):
             _dtach_push_path(Path.home() / ".dtach" / name, ANSWER_KEYS[choice], newline=False)
             self._send(200, json.dumps({"result": "answered " + choice}))
             return
+        if self.path.startswith("/api/interrupt"):
+            # Stops the turn a codex session is working on: Escape, as in
+            # its terminal. The goal line's pause for a session in
+            # persistent mode (docs/goals.md), which has no other.
+            #
+            # Only while it is working, re-checked now. On a question an
+            # Escape is the answer "no"; in an idle composer it throws away
+            # whatever is typed there.
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            name = (q.get("name") or [""])[0]
+            if not name or not all(c.isalnum() or c in "-_" for c in name):
+                self._send(400, json.dumps({"error": "bad name"}))
+                return
+            kind, card, transport, err = say_target(name)
+            if err:
+                self._send(400, json.dumps({"error": err}))
+                return
+            if kind != "codex":
+                self._send(400, json.dumps({"error": "stop this one in the terminal"}))
+                return
+            if say_waiting(kind, card):
+                self._send(409, json.dumps({"error":
+                    "@%s is waiting on a question in the terminal: answer it there" % name}))
+                return
+            if session_ask(name).get("state") != "working":
+                self._send(409, json.dumps({"error": "@%s is not working on anything now" % name}))
+                return
+            no = panel_refusal(name, 0)
+            if no:
+                self._send(409, json.dumps({"error": no}))
+                return
+            _dtach_push_path(Path.home() / ".dtach" / name, "\x1b", newline=False)
+            self._send(200, json.dumps({"result": "stopped"}))
+            return
         if self.path.startswith("/api/say"):
             # A message from the history view's box: text, and the paths of
             # pictures already stored by /api/paste?type=0.
@@ -15415,10 +16878,11 @@ def decline_loop():
         if not AUTO_DECLINE:
             continue
         try:
-            for n, p in list(FOLDERS.items()):
-                note = try_decline(n, p)
-                if note:
-                    print("guard %s: %s" % (n, note))
+            with _Bg("decline"):
+                for n, p in list(FOLDERS.items()):
+                    note = try_decline(n, p)
+                    if note:
+                        print("guard %s: %s" % (n, note))
         except Exception as e:               # a watchdog must not die quietly
             print("guard loop: %s: %s" % (type(e).__name__, e))
 
@@ -15471,6 +16935,17 @@ if __name__ == "__main__":
         _thr.Thread(target=decline_loop, daemon=True).start()
         print("auto-decline is on: roost will refuse commands its policy "
               "denies, and will never approve anything")
+    # How long a thread that wants the interpreter waits before the one that
+    # has it is made to give it up: a tenth of Python's 5 ms. Most of what a
+    # request does here is small reads -- a directory, a file's size, a
+    # process's status -- and after each one its thread has to take the
+    # interpreter back. Beside one thread that is computing, each take waited
+    # the full 5 ms: a listing of sessions that is a fifth of a second alone
+    # took over ninety, and the minute after a restart, when every page asks
+    # at once, was spent like that. At 0.5 ms the same listing took 21 s
+    # (tmp/ro/convoy.sh); with fewer reads as well, under one. The cost is a
+    # little more switching for the thread that is computing.
+    sys.setswitchinterval(0.0005)
     srv = UnixHTTPServer(str(SOCK), Handler)
     os.chmod(SOCK, 0o600)
     replay_load()
@@ -15478,8 +16953,16 @@ if __name__ == "__main__":
     _thr.Thread(target=_running_saver, daemon=True).start()
     _thr.Thread(target=_warm_transcripts, daemon=True).start()
     _thr.Thread(target=_wait_watch, daemon=True).start()
+    _thr.Thread(target=_health_loop, daemon=True).start()
+    _thr.Thread(target=_conv_saver, daemon=True).start()
 
     def _on_term(signum, frame):
+        # Stopped on purpose: a start with no such line before it was a crash.
+        health_write({"t": int(time.time()), "stop": os.getpid()})
+        try:
+            conv_save_all(wait=0.3)   # what the next server starts from
+        except Exception:
+            pass
         replay_save()                 # what a phone reconnects to next
         # A wait still open is counted to now, marked cut: the next server
         # starts its own count, and the time already spent is not lost.

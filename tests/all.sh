@@ -31,6 +31,8 @@ browser_lane() {            # label, port, then browser.sh's own arguments
   export ROOST_TEST_TMP="$BASE_T-$1" ROOST_TEST_PORT=$3
   local label=$2; shift 3
   t "$label" bash tests/browser.sh "$@"
+  # The swipe between sessions is a phone's, on the same link.
+  if [ "$1" = phone ]; then t "swipe-${2:-lan}" bash tests/swipe.sh ${2:+"$2"}; fi
 }
 
 rest_lane() {
@@ -38,6 +40,9 @@ rest_lane() {
   t test           bash tests/test.sh
   t security-e2e   python3 tests/security_e2e.py
   t hooks-e2e      python3 tests/hooks_e2e.py
+  t health-unit    python3 tests/health_unit.py
+  t convcache-unit python3 tests/convcache_unit.py
+  t rootof-unit    python3 tests/rootof_unit.py
   t touch-full     bash tests/touch_wheel.sh
   t touch-normal   bash tests/touch_wheel.sh normal
   t touch-late     bash tests/touch_wheel.sh late

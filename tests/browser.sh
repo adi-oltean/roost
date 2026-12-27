@@ -54,7 +54,9 @@ python3 tests/fwd.py "$SOCK" "$PORT" > "$S/fwd.log" 2>&1 &
 FWD=$!
 sleep 1
 
-PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" DEMO="$S/h/src/demo" node tests/browser.js
+# BROWSER_JS: another script to drive the same disposable instance with
+# (tests/swipe.js), so each need not build one of its own.
+PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" DEMO="$S/h/src/demo" node "${BROWSER_JS:-tests/browser.js}"
 RC=$?
 
 kill "$FWD" 2>/dev/null

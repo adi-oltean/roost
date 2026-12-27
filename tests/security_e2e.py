@@ -188,8 +188,43 @@ def cross_site():
     st, _, _ = get("/", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "no-cors")])
     check("but not the dashboard fetched from another site's page", st == 403, st)
     doc = "/file?path=" + quote(str(H / "src" / "demo" / "ok.md"))
-    st, _, _ = get(doc, [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate")])
-    check("nor a link from another site to a file", st == 403, st)
+    # A visit -- the browser's top-level navigation -- may come from anywhere,
+    # to the pages themselves. A phone's browser called the dashboard's own
+    # Open "cross-site", and every session page was refused there.
+    nav = [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document")]
+    for page in ("/t?name=demo", doc, "/codex", "/logs", "/terminals", "/"):
+        for site in ("cross-site", "same-site"):
+            st, _, _ = get(page, [("Sec-Fetch-Site", site)] + nav)
+            if st != 200:
+                check("a visit to %s from elsewhere (%s) is let in" % (page.split("?")[0], site), False, st)
+                break
+        else:
+            check("a visit to %s from elsewhere is let in" % page.split("?")[0], True)
+    st, _, _ = get("/t?name=demo", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "navigate")])
+    check("as is one from a browser that sends no Sec-Fetch-Dest", st == 200, st)
+    for label, path, hs in (
+            ("the page in another site's frame", "/t?name=demo", [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "iframe")]),
+            ("the page fetched by another site's script", "/t?name=demo", [("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Dest", "empty")]),
+            ("a visit to a transcript's data", "/api/codex?file=x", nav),
+            ("a visit to the status", "/api/status", nav),
+            ("a visit to an icon", "/icon.png?s=64", nav),
+            ("a visit to the terminal's own page", "/term/?arg=demo", nav),
+            ("a visit to a page that is not one", "/tx", nav)):
+        st, _, b = get(path, [("Sec-Fetch-Site", "cross-site")] + hs)
+        check("but not %s" % label, st == 403 and "cross-site" in b, (st, b[:60]))
+    st, _, b = get("/api/status", [("Sec-Fetch-Site", "cross-site"), ("Sec-Fetch-Mode", "cors"), ("User-Agent", "probe-agent")])
+    j = json.loads(b)
+    check("a refusal says what was asked and what the browser said of it",
+          (j.get("asked"), j.get("site"), j.get("mode")) == ("/api/status", "cross-site", "cors"), b[:120])
+    log = H / ".roost" / "refused.jsonl"
+    last = json.loads(log.read_text().splitlines()[-1]) if log.exists() else {}
+    lets = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+    check("a visit let in from elsewhere is written down too, marked as let in",
+          any(r.get("let") and r.get("path") == "/t" and r.get("site") == "cross-site" for r in lets)
+          and not last.get("let"), [(r.get("path"), r.get("let")) for r in lets][:4])
+    check("and is written down, privately, without the query",
+          (last.get("path"), last.get("site"), last.get("agent")) == ("/api/status", "cross-site", "probe-agent")
+          and (log.stat().st_mode & 0o777) == 0o600 and "file=x" not in log.read_text(), last)
     st, _, _ = get(doc, [("Sec-Fetch-Site", "same-origin")])
     check("(control) the same file from the dashboard's own pages", st == 200, st)
 

@@ -154,6 +154,15 @@ AGAIN=$(C -X POST "http://localhost/api/stop?name=term:betacx")
 has "stopping it again is harmless" "$AGAIN" 'not running'
 BADSTOP=$(C -X POST "http://localhost/api/stop?name=term:../x")
 has "a bad name is refused" "$BADSTOP" '"error"'
+# The goal line's stop for a session in persistent mode: an Escape, so it is
+# refused for anything that is not a codex session with an agent in front.
+has "a turn is not stopped for a name that is a path" "$(C -X POST "http://localhost/api/interrupt?name=../x")" 'bad name'
+has "nor for a session that is not there" "$(C -X POST "http://localhost/api/interrupt?name=nosuchcard")" 'unknown session'
+has "nor for one with no agent running" "$(C -X POST "http://localhost/api/interrupt?name=betacx")" 'no agent is running'
+has "and only by a POST" "$(C "http://localhost/api/interrupt?name=betacx")" 'not found'
+# What the server measures about itself (docs/health.md).
+has "the server reports its own health, check by check" "$(C "http://localhost/api/health")" '"checks"'
+has "and wrote down that it started" "$(cat "$S/h/.roost/health.jsonl" 2>/dev/null)" '"start"'
 UNKSTOP=$(C -X POST "http://localhost/api/stop?name=nosuchcard")
 has "an unknown card is refused" "$UNKSTOP" '"error"'
 GETSTOP=$(C -s -o /dev/null -w '%{http_code}' "http://localhost/api/stop?name=term:betacx")
