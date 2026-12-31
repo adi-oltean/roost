@@ -32,6 +32,21 @@ const check = (label, got, want) => {
         }));
   check("header text has no refresh instruction",
         !(await p.textContent("#hdr")).includes("tap here"));
+  // Which build is running, read off the header: at the right, before the buttons.
+  const bld = await p.evaluate(() => {
+    const b = document.getElementById("build"), r = b.getBoundingClientRect();
+    const n = document.getElementById("new").getBoundingClientRect(), h = document.getElementById("home").getBoundingClientRect();
+    const hdr = document.getElementById("hdr").getBoundingClientRect();
+    return { text: b.textContent.trim(), title: b.title, shown: r.width > 0 && r.height > 0,
+             // Against the buttons, not adrift in the middle: on a phone it
+             // and the three of them are more than half the header.
+             before: r.right <= n.left + 1 && r.left >= h.right, right: n.left - r.right < 16 && r.right > hdr.left + hdr.width / 2,
+             line: Math.abs((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) < 8, fits: document.documentElement.scrollWidth <= window.innerWidth };
+  });
+  check("the header shows the build number (" + bld.text + ")", bld.shown && /^#[0-9][0-9-]*$/.test(bld.text));
+  check("at the right, before the buttons, on their line, and the page no wider for it (" + JSON.stringify(bld) + ")",
+        bld.before && bld.right && bld.line && bld.fits);
+  check("with the commit it is behind it", bld.title.startsWith("roost build " + bld.text));
   // the roost icon refreshes in place
   await p.evaluate(() => { window.__r = 0;
     const o = window.fetch; window.fetch = (...a) => { window.__r++; return o(...a); }; });
@@ -45,7 +60,11 @@ const check = (label, got, want) => {
   await p.route("**/api/status", async (route) => {
     const r = await route.fetch();
     const j = await r.json();
-    if (Array.isArray(j)) j.push({ name: "laterstate", label: "LATER-STATE", kind: "claude", state: "dead" });
+    if (Array.isArray(j)) j.push({ name: "laterstate", label: "LATER-STATE", kind: "claude", state: "dead" },
+      // In a turn, only looking in on a job it started: a colour of its own.
+      { name: "term:watcher", label: "WATCHER", kind: "codex", state: "running", cc: "watching", dir: "/w/watch" },
+      { name: "term:worker", label: "WORKER", kind: "codex", state: "running", cc: "busy", dir: "/w/work" },
+      { name: "term:idler", label: "IDLER", kind: "codex", state: "running", cc: "idle", dir: "/w/idle" });
     await route.fulfill({ response: r, body: JSON.stringify(j) });
   });
   let later = false;
@@ -54,6 +73,16 @@ const check = (label, got, want) => {
     later = await p.evaluate(() => document.body.innerText.includes("LATER-STATE"));
   }
   check("left open, it shows a change within 20 seconds, untouched", later);
+  const tone = (n) => p.evaluate((n) => {
+    const c = document.querySelector('#list .sess[data-name="' + n + '"]');
+    return c ? ["green", "pine", "blue", "purple", "gray"].filter((k) => c.classList.contains(k)).join(",")
+               + "/" + getComputedStyle(c).backgroundColor : "no card";
+  }, n);
+  const [watch, work, idle] = [await tone("term:watcher"), await tone("term:worker"), await tone("term:idler")];
+  check("a session only looking in on a job is neither the working colour nor the idle one",
+        watch.split("/")[0] + " " + work.split("/")[0] + " " + idle.split("/")[0], "pine green blue");
+  check("and the three are three different colours on the page",
+        new Set([watch, work, idle].map((t) => t.split("/")[1])).size, 3);
   await p.unroute("**/api/status");
   await p.click("#home");
   await p.waitForTimeout(T(600));
@@ -504,7 +533,29 @@ const check = (label, got, want) => {
   await p.click("#cog");
   await p.waitForTimeout(T(2500));
   check("it opens a panel: the server's health, both agents, then this device's own switch", await p.evaluate(() =>
-    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Health,Claude Code,codex,This device");
+    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Health,Claude Code,codex,Harnesses,This device");
+  // Harnesses: the two there always were, on and fixed; the others switched
+  // on here, and offered for a new session only once they are installed too.
+  const hs = () => p.evaluate(() => [...document.querySelectorAll('#manage [data-agent="harnesses"] input')].map((c) =>
+    c.dataset.harness + ":" + (c.checked ? "on" : "off") + (c.disabled ? ":fixed" : "")).join(","));
+  check("the harnesses there are, with Claude Code and codex on and fixed", await hs(), "claude:on:fixed,codex:on:fixed,grok:off,gemini:off,pi:off,copilot:off,opencode:off,opencode2:off");
+  check("one whose program is not on this machine says so", await p.evaluate(() =>
+    [...document.querySelectorAll('#manage [data-agent="harnesses"] label')].find((l) => l.textContent.includes("Grok")).textContent.trim()),
+    "Grok Build beta \u2014 not installed here");
+  check("every harness but Claude Code and codex is marked beta", await p.evaluate(() =>
+    [...document.querySelectorAll('#manage [data-agent="harnesses"] label')].map((l) =>
+      l.querySelector("input").dataset.harness + (l.querySelector(".beta") ? ":beta" : "")).join(",")),
+    "claude,codex,grok:beta,gemini:beta,pi:beta,copilot:beta,opencode:beta,opencode2:beta");
+  await p.click('#manage input[data-harness="grok"]');
+  await p.waitForFunction(() => { const c = document.querySelector('#manage input[data-harness="grok"]'); return c && c.checked && !c.disabled; },
+                          null, { timeout: T(8000) }).catch(() => {});
+  check("switched on, it stays on when the panel is drawn again", await hs(), "claude:on:fixed,codex:on:fixed,grok:on,gemini:off,pi:off,copilot:off,opencode:off,opencode2:off");
+  check("but is not offered for a new session while its program is missing", await p.evaluate(() =>
+    typeof HARNESSES !== "undefined" ? HARNESSES.map((h) => h.name).join(",") : "?"), "claude,codex");
+  await p.click('#manage input[data-harness="grok"]');
+  await p.waitForFunction(() => { const c = document.querySelector('#manage input[data-harness="grok"]'); return c && !c.checked && !c.disabled; },
+                          null, { timeout: T(8000) }).catch(() => {});
+  check("and off again", await hs(), "claude:on:fixed,codex:on:fixed,grok:off,gemini:off,pi:off,copilot:off,opencode:off,opencode2:off");
   check("health is one line, and each check with its number", await p.evaluate(() => {
     const b = document.getElementById("mghealth");
     return !!b && !!b.querySelector(".hstate").textContent && b.querySelectorAll(".rows div").length >= 6; }));
@@ -1791,6 +1842,41 @@ const check = (label, got, want) => {
           + f.box.toFixed(1) + " vs " + f.send.toFixed(1) + "px)",
           f.lines > 0.9 && f.lines < 1.4 && Math.abs(f.box - f.send) <= 0.1);
     await fresh.close();
+  }
+  // A harness whose conversation roost cannot read yet (Copilot CLI; Grok Build, Pi and
+  // Gemini CLI until it could): its page has nothing to settle a sent
+  // message against. It said "queued" under a message Grok had long
+  // answered, and the session looked stuck.
+  {
+    const gk = await newPage(b);
+    await gk.goto(BASE + "/");
+    const made = await gk.evaluate(async () => {
+      await fetch("api/harnesses?name=copilot&on=1", { method: "POST" });
+      const st = await (await fetch("api/status")).json();
+      const d = (st.find((x) => x.dir && /\/src\//.test(x.dir)) || {}).dir || "";
+      const j = await (await fetch("api/session?agent=copilot&start=0&name=gkpage&path=" + encodeURIComponent(d),
+                                   { method: "POST" })).json();
+      return j.error || j.name;
+    });
+    check("a Copilot card can be made once Copilot is switched on", made, "term:gkpage");
+    await gk.goto(BASE + "/t?name=gkpage");
+    await gk.waitForFunction(() => document.querySelector("#hist em.notx"), null, { timeout: T(8000) }).catch(() => {});
+    check("its web view says the conversation is not shown, and where it is", await gk.evaluate(() =>
+      (document.querySelector("#hist em.notx") || {}).textContent || ""),
+      "the web view does not show this harness\u2019s conversation yet: use the terminal tab. Messages sent from here still reach it.");
+    const typed = await gk.evaluate(() => {
+      const p = pendingOf({ text: "Hello", t: Date.now() / 1000 - 120, images: [] });
+      sayPending.push(p);
+      showPending();
+      const label = getComputedStyle(p.el, "::before").content;
+      p.el.click();
+      return { label, gone: !sayPending.includes(p) };
+    });
+    check("a message sent to it is not left saying queued: it was typed in (" + typed.label + ")",
+          typed.label.includes("typed into its terminal") && !typed.label.includes("queued"));
+    check("and can be tapped away", typed.gone);
+    await gk.evaluate(() => fetch("api/harnesses?name=copilot&on=0", { method: "POST" }));
+    await gk.close();
   }
   console.log(errs.length ? "  page errors: " + errs.join(" | ") : "  no page errors");
   await b.close();

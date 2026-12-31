@@ -391,6 +391,13 @@ def unwrap(cmd):
     return cmd
 
 
+# What each agent program calls the tool that runs a shell command. A name
+# not here is not judged at all: Grok Build runs the hooks in Claude Code's
+# settings, calls its shell tool run_terminal_command, and so had every
+# command it ran passed without a look. Gemini CLI's is run_shell_command.
+SHELL_TOOLS = ("Bash", "shell", "exec", "local_shell", "run_terminal_command", "run_shell_command")
+
+
 def payload_command(data):
     """The command, out of either agent's payload shape."""
     if not isinstance(data, dict):
@@ -462,7 +469,7 @@ def main(argv):
     except ValueError:
         cmd, tool, session = unwrap(raw.strip()), "Bash", ""   # --explain
 
-    if not cmd or (tool and tool not in ("Bash", "shell", "exec", "local_shell")):
+    if not cmd or (tool and tool not in SHELL_TOOLS):
         return 0                                          # not ours to judge
 
     decision, rule, reason = decide(cmd, session, policy)

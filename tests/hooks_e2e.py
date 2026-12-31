@@ -75,6 +75,16 @@ check("a tool that is not the shell is not its business", (rc, out), (0, ""))
 rc, out, err = run(GUARD, stdin=json.dumps({"tool": "shell", "session": "c1", "cwd": "/w",
                                             "command": ["bash", "-lc", "ps aux | grep x | wc -l"]}), home=home)
 check("codex's shape, the command as argv inside bash -lc, is judged the same", decision(out)[0], "deny")
+# Grok Build runs the hooks in Claude Code's settings, with its own name for
+# the shell tool: as recorded from a real session.
+rc, out, err = run(GUARD, stdin=claude("ls -la", tool="run_terminal_command"), home=home)
+check("Grok's shell tool is judged as any agent's: a one-off is refused", decision(out)[0], "deny")
+rc, out, err = run(GUARD, stdin=claude("git status", tool="run_terminal_command"), home=home)
+check("and an allowed command of its passes", (rc, out), (0, ""))
+rc, out, err = run(GUARD, stdin=claude("ls -la", tool="run_shell_command"), home=home)
+check("Gemini's shell tool too", decision(out)[0], "deny")
+rc, out, err = run(GUARD, stdin=claude("ls -la", tool="read_file"), home=home)
+check("another tool of theirs is still not its business", (rc, out), (0, ""))
 rc, out, err = run(GUARD, stdin=json.dumps({"tool_name": "Bash", "tool_input": {"command": ["git", "status"]}}), home=home)
 check("a command given as a list of words is read as its words", (rc, out), (0, ""))
 for label, raw in (("nothing", ""), ("an empty object", "{}"), ("a list", "[1, 2]"), ("a number", "7"),
@@ -151,6 +161,39 @@ check("past its cap the log becomes the one previous file, and a new one starts"
       (ev.with_suffix(".jsonl.old").exists(), len(ev.read_text().splitlines())), (True, 1))
 rc, out, err = run(WATCH, ["--tail"], home=home)
 check("--tail shows the events for a person", (rc, "PostToolUse" in out, "Edit" in out), (0, True, True))
+# The brief (docs/brief.md): the one thing it says, as a session of roost's starts.
+(home / ".dtach").mkdir()
+(home / ".dtach" / "work-cx.cmd").write_text("export ROOST_NAME=work-cx; cd /work && codex --oss\n")
+(home / ".dtach" / "work2.cmd").write_text("export ROOST_NAME=work2; cd /work && claude --resume abc\n")
+(home / ".dtach" / "work-gm.cmd").write_text("export ROOST_NAME=work-gm; cd /codex && gemini\n")
+start = json.dumps({"hook_event_name": "SessionStart", "session_id": "sid-2", "cwd": "/work", "source": "startup"})
+
+
+def told(name):
+    rc, out, err = run(WATCH, stdin=start, home=home, env={"ROOST_NAME": name} if name is not None else {})
+    try:
+        o = json.loads(out) if out else {}
+    except ValueError:
+        o = {"bad": out}
+    h = o.get("hookSpecificOutput") or {}
+    return rc, err, h.get("hookEventName"), h.get("additionalContext") or "", sorted(o)
+
+
+rc, err, evname, text, keys = told("work-cx")
+check("as a session roost started begins, it is told what roost is: as context, in the hook's own JSON, and nothing else",
+      (rc, err, evname, keys), (0, "", "SessionStart", ["hookSpecificOutput"]))
+check("who it is there, and that a path is a link", ("@work-cx" in text, "link" in text), (True, True))
+check("a codex session is told how to offer a goal: a line of its own beginning /goal", "`/goal `" in text and "Set goal" in text)
+check("in a few lines: every session pays for them", len(text) < 700 and text.count("\n") <= 3)
+check("a Claude Code session is told the same: it has a goal of its own, and a goal line", ("@work2" in told("work2")[3], "`/goal `" in told("work2")[3]), (True, True))
+check("a harness with no goal line is told the rest without it, though it works in a folder called codex",
+      ("@work-gm" in told("work-gm")[3], "/goal" in told("work-gm")[3]), (True, False))
+check("the start is still written down", json.loads(ev.read_text().splitlines()[-1])["event"], "SessionStart")
+check("a session roost did not start is told nothing", [told(None)[3:], told("no-such-card")[3:], told("../x")[3:]], [("", [])] * 3)
+rc, out, err = run(WATCH, stdin=json.dumps(dict(json.loads(start), hook_event_name="PreToolUse")), home=home, env={"ROOST_NAME": "work-cx"})
+check("and at no other moment does it say anything", (rc, out), (0, ""))
+rc, out, err = run(WATCH, ["--brief", "work-cx"], home=home)
+check("--brief shows a person what a session would be told", (rc, "@work-cx" in out), (0, True))
 ro = Path(tempfile.mkdtemp(prefix="roost-hooks-"))
 (ro / ".roost").write_text("a file where the folder should be")
 rc, out, err = run(WATCH, stdin=json.dumps(payload), home=ro)

@@ -250,8 +250,71 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
       await p.setViewportSize({ width: 1200, height: 800 });
       await p.unroute("**/api/say?**");
     }
-    console.log(JSON.stringify({ kind, firstShown: first, keptSelection, lastReplyShownWithoutReload: seen, lastTitle, firstTitle, goal }));
+    // Claude Code's own goal (docs/goals.md): set, judged, cleared -- each a
+    // goal_status record in its transcript -- shown on the same line. It has
+    // no pause: the button on an active goal clears it, on a second tap.
+    const cg = {};
+    if (kind === "claude") {
+      const gs = (att) => ({ type: "attachment", timestamp: new Date().toISOString(), cwd, attachment: Object.assign({ type: "goal_status" }, att) });
+      const bar = async () => {
+        await sleep(1200);
+        await p.evaluate(() => refreshGoal());
+        await sleep(600);
+        return p.evaluate(() => {
+          const st = document.getElementById("goalst"), ob = document.getElementById("goalobj");
+          return (document.getElementById("goalbar").classList.contains("gone") ? "hidden" : "shown") + "|"
+            + (st.classList.contains("gone") ? "" : st.textContent) + (st.disabled ? "" : "*") + "|"
+            + (ob.classList.contains("none") || document.getElementById("goalbar").classList.contains("nogoal") ? "" : ob.textContent) + "|"
+            + document.getElementById("goalset").textContent;
+        });
+      };
+      cg.none = await bar();
+      add(f, [gs({ met: false, sentinel: true, condition: "KEEP-THE-TESTS-GREEN until the release is cut" })]);
+      cg.active = await bar();
+      add(f, [gs({ met: false, condition: "KEEP-THE-TESTS-GREEN until the release is cut", reason: "two tests still fail" })]);
+      cg.judged = await bar();
+      await p.click("#goalobj");
+      cg.full = await p.evaluate(() => { const g = document.getElementById("goalfull"); return g.classList.contains("gone") ? "" : g.textContent; });
+      await p.click("#goalobj");
+      const sent = [];
+      await p.route("**/api/say?**", async (route) => {
+        sent.push(JSON.parse(route.request().postData() || "{}").text);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "sent" }) });
+      });
+      await p.click("#goalst");
+      await sleep(300);
+      cg.armed = (await p.evaluate(() => document.getElementById("goalst").textContent)) + "/" + sent.length;
+      await p.click("#goalst");
+      await sleep(500);
+      cg.clearSent = sent.slice();
+      cg.clearing = await p.evaluate(() => document.getElementById("goalst").textContent);
+      add(f, [gs({ met: true, sentinel: true, condition: "KEEP-THE-TESTS-GREEN until the release is cut" })]);
+      for (let i = 0; i < 20; i++) { await sleep(500); if (await p.evaluate(() => document.getElementById("goalst").classList.contains("gone"))) break; }
+      cg.cleared = await bar();
+      add(f, [gs({ met: false, sentinel: true, condition: "SHIP-IT" }), gs({ met: true, condition: "SHIP-IT", reason: "it shipped" })]);
+      cg.achieved = await bar();
+      // A goal the agent proposes carries its Set goal button here too.
+      add(f, [{ type: "assistant", timestamp: new Date().toISOString(), cwd, uuid: "a9",
+                message: { role: "assistant", content: [{ type: "text", text: "Try this:\n\n```text\n/goal REACH-ORBIT and hold it\n```" }] } }]);
+      sent.length = 0;
+      for (let i = 0; i < 20; i++) {
+        await sleep(500);
+        await p.evaluate(() => tick(true));
+        if (await p.locator("#hist .goaloffer button").count()) break;
+      }
+      cg.offered = await p.locator("#hist .goaloffer button").count();
+      if (cg.offered) { await p.click("#hist .goaloffer button"); for (let i = 0; i < 20 && !sent.length; i++) await sleep(250); }
+      cg.offerSent = sent.slice();
+      await p.unroute("**/api/say?**");
+    }
+    console.log(JSON.stringify({ kind, firstShown: first, keptSelection, lastReplyShownWithoutReload: seen, lastTitle, firstTitle, goal, cg }));
     ok = ok && first && keptSelection && seen && stamped
+         && (kind !== "claude" || (cg.none === "shown|||set goal"
+             && cg.active === "shown|active ✕*|KEEP-THE-TESTS-GREEN until the release is cut|change"
+             && cg.judged === cg.active && cg.full === "KEEP-THE-TESTS-GREEN until the release is cut\n\nits last check: two tests still fail"
+             && cg.armed === "clear it?/0" && JSON.stringify(cg.clearSent) === '["/goal clear"]' && cg.clearing === "clearing…"
+             && cg.cleared === "shown|||set goal" && cg.achieved === "shown|achieved|SHIP-IT|change"
+             && cg.offered === 1 && JSON.stringify(cg.offerSent) === '["/goal REACH-ORBIT and hold it"]'))
          && (kind !== "codex" || (goal.bar === "SHIP-THE-PLANNER.md" && goal.mark
              && [goal.row, goal.rowPhone].every((r) => r && r.state && r.oneLine && r.left && r.right && r.apart)
              && [goal.paused, goal.pausedPhone].every((s) => s && s.text === "paused ▶" && s.shown && s.whole && s.before && s.inside)

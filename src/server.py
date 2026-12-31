@@ -177,6 +177,23 @@ def _build_id():
 
 BUILD = _build_id()
 
+
+def _build_no():
+    """The build as a number a person can read off and compare: how many
+    commits the code is at. Where there is no repository to count in -- a
+    copy laid somewhere -- the day and time the file was written."""
+    try:
+        n = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-list", "--count", "HEAD"],
+                           capture_output=True, text=True, timeout=5).stdout.strip()
+        if n.isdigit():
+            return "#" + n
+    except Exception:
+        pass
+    return "#" + time.strftime("%m%d-%H%M", time.localtime(Path(__file__).stat().st_mtime))
+
+
+BUILD_NO = _build_no()
+
 # Changes on every start. /term is relayed through this process now, so a
 # restart drops every terminal websocket -- something that never happened
 # when tailscale serve proxied straight to ttyd. The page watches this and
@@ -568,6 +585,7 @@ def paste_into(name, card, transport, text):
     tmux("send-keys", "-t", f"{card}:", "-l", text)
 
 SAY_MAX = 20000                      # characters in one message from the page
+TURN_ROOM = 4000                     # beyond it, for what goes in front: the paths of its pictures
 
 
 def _clean_say(text):
@@ -600,6 +618,11 @@ def say_target(name):
     hit = [t for t in ccmsg.targets() if t[1] == name]
     if not hit:
         return "", "", "", "no agent is running in @%s" % name
+    # A terminal card is whichever harness its definition starts: what is
+    # codex's alone -- its split screen, its approval prompt -- is not asked
+    # of a Grok or a Gemini session.
+    if kind != "claude":
+        kind = hit[0][0] if hit[0][0] != "claude" else "codex"
     return kind, card, hit[0][3], ""
 
 
@@ -612,6 +635,13 @@ def say_waiting(kind, card):
     said = screen_says(card)
     if bool(said and said.get("asking")) or replay_asking(card):
         return True
+    if kind in ("grok", "gemini"):
+        try:
+            return harness_state(kind, card, (Path.home() / ".dtach" / (card + ".cmd")).read_text())[0] == "waiting"
+        except OSError:
+            return False
+    if kind != "codex":
+        return False                 # what its transcript says is codex's way of saying it
     try:
         cmd = (Path.home() / ".dtach" / (card + ".cmd")).read_text()
     except OSError:
@@ -714,6 +744,14 @@ def user_turns(path, since):
     in front when it arrived. Asked of the newest file alone, three messages
     answered in a /btw side chat and a "go" taken by an earlier fork were all
     reported as never received."""
+    if _is_grok(path):
+        return _grok_turns(path, since)[-200:]
+    if _is_gemini(path):
+        return _gemini_turns(path, since)[-200:]
+    if _is_opencode(path):
+        return opencode_turns(path.name, since)[-200:]
+    if _is_pi(path):
+        return _pi_turns(path, since)[-200:]
     out = []
     for f in codex_threads(path, since):
         out += _user_turns_one(f, since)
@@ -783,7 +821,13 @@ def _user_turns_one(path, since):
                 if text.lstrip().startswith("<"):
                     text = None               # environment, not a person
         if text:
-            out.append({"t": t, "text": text[:4000]})
+            # All of it, up to the longest message the box sends and room
+            # for the paths of its pictures: a sent message is settled by
+            # comparing the whole of each. Cut at 4000 characters, a prompt
+            # of ten thousand was never found in what the agent recorded --
+            # it had arrived, and the page said "not received, send it
+            # again".
+            out.append({"t": t, "text": text[:SAY_MAX + TURN_ROOM]})
     return out[-200:]
 
 
@@ -1335,10 +1379,170 @@ def rename_session(name, to, dry=False):
     return new_key, ""
 
 
+# ---------------------------------------------------------------- harnesses
+# The agent programs roost drives (docs/harnesses.md). What a message has to
+# know of each -- the program, what its process is called -- is ccmsg's
+# table; this is what the dashboard adds: the name a person reads, the
+# letters a fork of that kind is named with, how much of roost works for it
+# yet, and a word on cost where there is one to give.
+#
+# level 1: a card, start and stop, the terminal tab, messages from the page.
+# Its conversation in the web view and what it is doing are levels 2 and 3,
+# and until a harness has them they are shown as not there, not guessed at:
+# a Grok card in a folder that also has a codex session must not show the
+# codex session's conversation, or its state, as its own.
+HARNESS_INFO = {
+    "claude": {"label": "Claude Code", "suffix": "cc", "level": 4, "billing": ""},
+    "codex": {"label": "codex", "suffix": "cx", "level": 4, "billing": ""},
+    "grok": {"label": "Grok Build", "suffix": "gk", "level": 3,
+             "billing": "Signs in with a Grok subscription. Claude models under it need an Anthropic API key, "
+                        "paid per token: a Claude subscription covers Anthropic's own programs only."},
+    "gemini": {"label": "Gemini CLI", "suffix": "gm", "level": 2,
+               "billing": "Signs in with a Google account, or uses GEMINI_API_KEY where one is set: that is per token."},
+    "pi": {"label": "Pi", "suffix": "pi", "level": 3,
+           "billing": "Uses whatever it is set up with: an API key it finds in the environment (per token), or its /login "
+                      "to a ChatGPT, Grok or Copilot subscription. Claude models under it are per token."},
+    "copilot": {"label": "Copilot CLI", "suffix": "cp", "level": 1,
+                "billing": "Signs in with a GitHub account that has Copilot (/login) and draws on that plan's requests."},
+    "opencode": {"label": "OpenCode", "suffix": "oc", "level": 3,
+                 "billing": "Uses whatever it is set up with: an API key it finds in the environment (per token), or a "
+                            "provider signed in to with `opencode auth login`. Claude models under it are per token."},
+    "opencode2": {"label": "OpenCode 2", "suffix": "o2", "level": 1,
+                  "billing": "OpenCode's second line, installed beside the first. Uses whatever it is set up with, as OpenCode does."},
+}
+HARNESS_ALWAYS = ("claude", "codex")         # the two roost was written for: on, and not switched off
+_HARNESS_HAVE = {}                           # name -> (when asked, is its program installed)
+
+
+def harnesses_on():
+    """The harnesses switched on, in the table's order: the two there always
+    were, and whatever config.json's "harnesses" names besides."""
+    try:
+        extra = json.loads(CONFIG.read_text()).get("harnesses") or []
+    except (OSError, ValueError, AttributeError):
+        extra = []
+    extra = {x for x in extra if isinstance(x, str)}
+    return [h for h in HARNESS_INFO if h in HARNESS_ALWAYS or h in extra]
+
+
+def harness_installed(name):
+    """Is its program there, for a login shell -- the one a session is started
+    in. Asked at most once a minute."""
+    hit = _HARNESS_HAVE.get(name)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    prog = (ccmsg.HARNESSES.get(name) or {}).get("program", "")
+    have = False
+    if prog:
+        try:
+            have = subprocess.run(["bash", "-lc", "command -v " + prog], capture_output=True, text=True, timeout=20,
+                                  stdin=subprocess.DEVNULL, env=_AGENT_ENV()).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            have = False
+    _HARNESS_HAVE[name] = (time.time(), have)
+    return have
+
+
+def harness_variants():
+    """The variants the config defines (docs/harnesses.md, rules 7 and 8): a
+    name for a harness started with options of its own -- codex --oss -- each
+    {name, harness, args, label}. Only what is well formed, of a harness
+    that is on, and not Claude Code's: a Claude card is not a definition
+    that starts a program, and has no place yet to put options.
+
+    The options are the config's owner's words and go into a session's
+    definition as written; a page can pick a variant by its name and
+    nothing more."""
+    try:
+        extra = json.loads(CONFIG.read_text()).get("harnesses") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    on, out, seen = harnesses_on(), [], set(HARNESS_INFO)
+    for v in extra:
+        if not isinstance(v, dict):
+            continue
+        name, h, args = v.get("name"), v.get("harness"), v.get("args")
+        if not (isinstance(name, str) and _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", name)) or name in seen:
+            continue
+        if h not in on or h == "claude" or not isinstance(args, str) or not args.strip():
+            continue
+        if any(ord(c) < 32 or ord(c) == 127 for c in args) or len(args) > 300:
+            continue
+        seen.add(name)
+        label = v.get("label")
+        out.append({"name": name, "harness": h, "args": args.strip(),
+                    "label": label[:40] if isinstance(label, str) and label.strip() else "%s %s" % (HARNESS_INFO[h]["label"], args.strip())})
+    return out
+
+
+def harness_of_agent(agent):
+    """(harness, options) for what a page asked to start -- a harness that
+    is on, or a variant by its name -- or ("", "")."""
+    if agent in harnesses_on():
+        return agent, ""
+    for v in harness_variants():
+        if v["name"] == agent:
+            return v["harness"], v["args"]
+    return "", ""
+
+
+def harness_ok(agent):
+    """May a new session be made for it: it is a harness that is switched
+    on, or a variant of one."""
+    return bool(harness_of_agent(agent)[0])
+
+
+def harness_label(cmd):
+    """What a terminal card's definition is called: its variant's label
+    where its options are a variant's, else its harness's."""
+    h = ccmsg.harness_of_cmd(cmd) or "codex"
+    prog = (ccmsg.HARNESSES.get(h) or {}).get("program", h)
+    for v in harness_variants():
+        if v["harness"] == h and _re.search(r"(^|&&|;|\|\|)\s*%s\s+%s\s*$" % (_re.escape(prog), _re.escape(v["args"])), cmd.strip()):
+            return v["label"]
+    return (HARNESS_INFO.get(h) or {}).get("label", h)
+
+
+def harness_list():
+    on = harnesses_on()
+    out = [dict(HARNESS_INFO[h], name=h, on=h in on, fixed=h in HARNESS_ALWAYS, installed=harness_installed(h),
+                beta=h not in HARNESS_ALWAYS)
+           for h in HARNESS_INFO]
+    # A variant is on by being in the config, and is taken out there.
+    for v in harness_variants():
+        out.append(dict(HARNESS_INFO[v["harness"]], name=v["name"], label=v["label"], on=True, fixed=True,
+                        installed=harness_installed(v["harness"]), variant_of=v["harness"], args=v["args"], billing="",
+                        beta=v["harness"] not in HARNESS_ALWAYS))
+    return out
+
+
+def harness_set(name, on):
+    """Switch one on or off for new sessions. (ok, message). A session there
+    already is keeps working either way: this is only what is offered."""
+    if name not in HARNESS_INFO:
+        return False, "no such harness"
+    if name in HARNESS_ALWAYS:
+        return False, "%s is always on" % HARNESS_INFO[name]["label"]
+    with _CFG_LOCK:
+        try:
+            cfg = json.loads(CONFIG.read_text())
+        except (OSError, ValueError):
+            return False, "could not read the config"
+        # The variants defined there stay: only this name comes or goes.
+        cur = [x for x in (cfg.get("harnesses") or []) if x != name]
+        if on:
+            cur.append(name)
+        cfg["harnesses"] = cur
+        write_private(CONFIG, json.dumps(cfg, indent=2) + "\n")
+    return True, "on" if on else "off"
+
+
 def fork_session(name, agent):
     """(new card name, error). Another session in the same folder as this
     one, beside it on its row: a Claude Code fork of beta is betacc (shown
     as betacc2), a codex fork betacx, numbered on if those are taken."""
+    if not harness_ok(agent):
+        return "", "unknown agent"
     if name.startswith("term:"):
         base = name[len("term:"):]
         try:
@@ -1353,10 +1557,10 @@ def fork_session(name, agent):
         return "", "cannot tell which folder it works in"
     bare = {n[len("term:"):] if n.startswith("term:") else n for n in card_names()}
     # A fork of a fork is named after the original, not betacccc.
-    m = _re.fullmatch(r"(.+?)(cc|cx)\d*", base)
+    m = _re.fullmatch(r"(.+?)(%s)\d*" % "|".join(h["suffix"] for h in HARNESS_INFO.values()), base)
     if m and m.group(1) in bare:
         base = m.group(1)
-    stem = base + ("cc" if agent == "claude" else "cx")
+    stem = base + HARNESS_INFO[harness_of_agent(agent)[0]]["suffix"]      # a variant takes its harness's letters
     cand, i = stem, 2
     while cand in bare or (Path.home() / ".dtach" / (cand + ".cmd")).exists() \
             or dtach_cmd_path(cand).exists():
@@ -1619,7 +1823,7 @@ def clone_repo(full, name, agent):
         return "", "there is already a card called %s" % name
     if (Path.home() / ".dtach" / (name + ".cmd")).exists():
         return "", "there is already a terminal called %s" % name
-    if agent not in ("claude", "codex"):
+    if not harness_ok(agent):
         return "", "unknown agent"
     d = SRC / r["name"]
     if d.exists():
@@ -1689,7 +1893,7 @@ def new_repo(parent, name, agent="claude", template=True):
         return no("there is already a card called %s" % name)
     if (Path.home() / ".dtach" / (name + ".cmd")).exists():
         return no("there is already a terminal called %s" % name)
-    if agent not in ("claude", "codex"):
+    if not harness_ok(agent):
         return no("unknown agent")
     d = p / name
     if d.exists():
@@ -1744,17 +1948,22 @@ def add_session(path, name="", agent="claude"):
         return "", "a name may hold letters, digits, - and _ only"
     if name in card_names():
         return "", "there is already a card called %s" % name
-    if agent not in ("claude", "codex"):
+    if not harness_ok(agent):
         return "", "unknown agent"
     cmdf = Path.home() / ".dtach" / (name + ".cmd")
-    if agent == "codex":
+    # What was asked for may be a variant: its harness, and the options the
+    # config gives it, passed as written.
+    agent, options = harness_of_agent(agent)
+    if agent != "claude":
+        # Every harness but Claude Code is a terminal card: a definition
+        # that starts its program in the folder.
         if cmdf.exists():
             return "", "there is already a terminal called %s" % name
         import shlex
         # Exactly what term.sh writes, so a session made here and one made
         # from a shell are the same thing afterwards.
-        write_private(cmdf, "export ROOST_NAME=%s; cd %s && codex"
-                      % (name, shlex.quote(str(d))))
+        write_private(cmdf, "export ROOST_NAME=%s; cd %s && %s%s"
+                      % (name, shlex.quote(str(d)), ccmsg.HARNESSES[agent]["program"], (" " + options) if options else ""))
         return "term:" + name, ""
     if cmdf.exists():
         return "", "there is already a terminal called %s" % name
@@ -1906,6 +2115,8 @@ def manage_state():
                                                 else rec.get("started", 0) < cat)})
     codex = []
     for e in term_entries():
+        if e.get("harness", "codex") != "codex":
+            continue                  # another harness's card: not codex's to update
         t = e["name"][len("term:"):]
         pid, started = _agent_proc(Path.home() / ".dtach" / t, "codex")
         # codex records its version per thread, and a resumed thread keeps
@@ -2177,6 +2388,8 @@ def _codex_cwd_of(f, st):
                     ses = pl.get("session")
                     cwd = pl.get("cwd") or (ses.get("cwd") if isinstance(ses, dict) else "")
                     cwd = cwd if isinstance(cwd, str) else ""
+                    if _codex_helper_meta(pl):
+                        _CODEX_HELPER.add(key)
                     break
     except OSError:
         return ""                       # not remembered: try again next time
@@ -2184,8 +2397,26 @@ def _codex_cwd_of(f, st):
     return cwd
 
 
-def codex_files(limit=40):
-    """Newest rollout files first, labelled with the cwd from their header."""
+# codex keeps threads of its own beside a session's: the reviewer that
+# passes on a command before it runs ("guardian"), agents the session
+# spawns. Each is a rollout in the same folder, and each is what was written
+# last while it is at work -- so "the newest rollout of this folder", which
+# is how a terminal card finds its conversation, became the reviewer's: the
+# web view filled with "APPROVAL REQUEST ... Planned action JSON" and the
+# verdicts on it, and what the session was doing was read from the wrong
+# thread. A thread says what it is in its header; these are never a
+# session's conversation.
+_CODEX_HELPER = set()             # (path, inode) of threads that are codex's own helpers
+
+
+def _codex_helper_meta(pl):
+    src = pl.get("source")
+    return pl.get("thread_source") == "guardian_review" or (isinstance(src, dict) and "subagent" in src)
+
+
+def codex_files(limit=40, helpers=False):
+    """Newest rollout files first, labelled with the cwd from their header.
+    codex's own helper threads are left out unless asked for."""
     try:
         stats = []
         for f in CODEX_DIR.rglob("rollout-*.jsonl"):
@@ -2196,10 +2427,17 @@ def codex_files(limit=40):
     except OSError:
         return []
     stats.sort(key=lambda fs: fs[1].st_mtime, reverse=True)
-    return [{"file": f.name, "cwd": _codex_cwd_of(f, st),
-             "mb": round(st.st_size / 1e6, 1), "mt": st.st_mtime,
-             "when": time.strftime("%m-%d %H:%M", time.localtime(st.st_mtime))}
-            for f, st in stats[:limit]]
+    out = []
+    for f, st in stats:
+        if len(out) >= limit:
+            break
+        cwd = _codex_cwd_of(f, st)                 # reads the header once, and learns what it is
+        if not helpers and (str(f), st.st_ino) in _CODEX_HELPER:
+            continue
+        out.append({"file": f.name, "cwd": cwd,
+                    "mb": round(st.st_size / 1e6, 1), "mt": st.st_mtime,
+                    "when": time.strftime("%m-%d %H:%M", time.localtime(st.st_mtime))})
+    return out
 
 
 def _codex_path(name):
@@ -2207,6 +2445,14 @@ def _codex_path(name):
     outside the two session trees (the name arrives from a query string)."""
     if name.startswith("claude:"):
         return claude_path(name[len("claude:"):])
+    if name.startswith("grok:"):
+        return grok_path(name[len("grok:"):])
+    if name.startswith("gemini:"):
+        return gemini_path(name[len("gemini:"):])
+    if name.startswith("opencode:"):
+        return opencode_path(name[len("opencode:"):])
+    if name.startswith("pi:"):
+        return pi_path(name[len("pi:"):])
     if "/" in name or ".." in name or not name.startswith("rollout-"):
         return None
     # Remembered once found (see _found): this walked the whole tree of
@@ -4706,7 +4952,7 @@ def paste_dir_for(kind, card):
         cwd = None
         if kind == "claude" and card in FOLDERS:
             cwd = Path(FOLDERS[card])
-        elif kind == "codex":
+        elif kind != "claude":           # any terminal card: codex, and the harnesses added since
             cwd = Path(_codex_cwd((Path.home() / ".dtach" / (card + ".cmd")).read_text()) or "/nonexistent")
         if cwd is not None:
             cwd = cwd.resolve()
@@ -6643,6 +6889,14 @@ def transcript_base(want, f, index):
         own = claude_cwd(f)
         if own:
             return own
+    if want.startswith("grok:"):
+        return grok_cwd(f)
+    if want.startswith("gemini:"):
+        return gemini_cwd(f)
+    if want.startswith("opencode:"):
+        return opencode_cwd(f.name)
+    if want.startswith("pi:"):
+        return pi_cwd(f)
     return next((x["cwd"] for x in index if x["file"] == want), "")
 
 
@@ -7195,6 +7449,612 @@ def _claude_full(o, rows):
         elif bt == "tool_result":
             rows.append(("output", _text_of(b.get("content"))))
 
+# ------------------------------------------------------------- Grok Build
+# Grok keeps a session as a folder, ~/.grok/sessions/<its folder, URL-quoted>/
+# <session id>/, as seen on a real one (1.0.122): chat_history.jsonl is the
+# conversation, a line a message; prompt_history.jsonl beside the sessions is
+# what was typed and when; active_sessions.json says which process has which
+# session open. The lines of the conversation carry no time.
+GROK_HOME = Path.home() / ".grok"
+_GROK_ID = _re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_GROK_QUERY = _re.compile(r"<user_query>\n?(.*?)\n?</user_query>", _re.S)
+
+
+def grok_path(sid):
+    """A session's conversation file, by its id -- which arrives in a query
+    string, so it is an id and nothing else before it is looked for."""
+    if not _GROK_ID.fullmatch(sid or ""):
+        return None
+    return _found("grok", sid, lambda: (GROK_HOME / "sessions").glob("*/%s/chat_history.jsonl" % sid))
+
+
+def grok_cwd(path):
+    """The folder a session works in: its folder's name is that, quoted."""
+    from urllib.parse import unquote
+    return unquote(path.parent.parent.name)
+
+
+def _is_grok(path):
+    return (GROK_HOME / "sessions") in path.parents
+
+
+def grok_session_for(name, cmd):
+    """The id of the session the card `name` has open, or "".
+
+    By evidence first: Grok records which process holds which session, and a
+    session roost started carries its card's name in its environment. Two
+    Grok cards in one folder are told apart that way. With no such process
+    -- the card is stopped -- the newest session of its folder that no other
+    card's process holds."""
+    from urllib.parse import quote
+    cwd = _codex_cwd(cmd)
+    if not cwd:
+        return ""
+    others = set()
+    try:
+        active = json.loads((GROK_HOME / "active_sessions.json").read_text())
+    except (OSError, ValueError):
+        active = []
+    for a in active if isinstance(active, list) else []:
+        if not isinstance(a, dict) or not _GROK_ID.fullmatch(str(a.get("session_id") or "")):
+            continue
+        try:
+            env = Path("/proc/%d/environ" % int(a.get("pid"))).read_bytes().split(b"\0")
+        except (OSError, TypeError, ValueError):
+            continue                               # that process is gone
+        if b"ROOST_NAME=" + name.encode() in env:
+            return a["session_id"]
+        others.add(a["session_id"])
+    best, at = "", 0
+    try:
+        for f in (GROK_HOME / "sessions" / quote(os.path.realpath(cwd), safe="")).glob("*/chat_history.jsonl"):
+            sid = f.parent.name
+            if _GROK_ID.fullmatch(sid) and sid not in others and f.stat().st_mtime > at:
+                best, at = sid, f.stat().st_mtime
+    except OSError:
+        pass
+    return best
+
+
+def grok_state(name, cmd):
+    """("working" | "waiting" | "idle" | "", the tool it asks about) for the
+    Grok card `name`, from the event log its session keeps: a turn started
+    and not ended is work, and inside one a permission asked for and not
+    yet answered is a question to the person. "" when there is no session
+    to read -- not known, which is not the same as idle."""
+    sid = grok_session_for(name, cmd)
+    f = grok_path(sid) if sid else None
+    if f is None:
+        return "", ""
+    try:
+        with open(f.parent / "events.jsonl", "rb") as fh:
+            size = fh.seek(0, 2)
+            fh.seek(max(0, size - 65536))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return "", ""
+    asked = ""
+    for line in reversed(lines):
+        o = _jobj(line)
+        if not isinstance(o, dict):
+            continue
+        t = o.get("type")
+        if t == "turn_ended":
+            return "idle", ""
+        if t == "permission_resolved" and not asked:
+            asked = "-"                           # the newest request has its answer
+        elif t == "permission_requested" and not asked:
+            return "waiting", str(o.get("tool_name") or "")
+        elif t == "turn_started":
+            return "working", ""
+    # Nothing that says in the last of it: a turn so long its start is out
+    # of reach is still a turn; a log with no turn at all is a new session.
+    return ("working", "") if lines else ("idle", "")
+
+
+def _grok_rows(o, rows, hidden, full=False):
+    """One line of a Grok conversation -> rows. Returns the hidden count.
+
+    A user line is something typed only when it carries a prompt's number:
+    the rest are what Grok puts in that role itself -- the environment, its
+    rules, reminders. What was typed is inside <user_query>."""
+    t = o.get("type")
+    if t == "user":
+        if "prompt_index" not in o or o.get("synthetic_reason"):
+            return hidden + 1
+        text = _text_of(o.get("content"))
+        m = _GROK_QUERY.search(text)
+        rows.append(("user", m.group(1) if m else text))
+    elif t == "assistant":
+        text = _text_of(o.get("content"))
+        if text.strip():
+            rows.append(("assistant", text))
+        for call in o.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            if full:
+                rows.append(("tool " + str(call.get("name") or ""), str(call.get("arguments") or "")[:20000]))
+            else:
+                hidden += 1
+    elif t == "tool_result":
+        if full:
+            rows.append(("output", _text_of(o.get("content"))))
+        else:
+            hidden += 1
+    return hidden
+
+
+def _grok_turns(path, since):
+    """[{t, text}] typed into this session at or after `since`: from the list
+    of prompts Grok keeps for the folder, which has the time the
+    conversation's own lines lack."""
+    import datetime as _dt
+    out, sid = [], path.parent.name
+    try:
+        lines = (path.parent.parent / "prompt_history.jsonl").read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines[-2000:]:
+        o = _jobj(line)
+        if not isinstance(o, dict) or o.get("session_id") != sid or not isinstance(o.get("prompt"), str):
+            continue
+        try:
+            # nanoseconds: more digits than fromisoformat takes
+            ts = _re.sub(r"(\.\d{6})\d+", r"\1", str(o.get("timestamp") or "")).replace("Z", "+00:00")
+            t = _dt.datetime.fromisoformat(ts).timestamp()
+        except ValueError:
+            continue
+        if t >= since:
+            out.append({"t": t, "text": o["prompt"][:SAY_MAX + TURN_ROOM]})
+    return out
+
+
+# ------------------------------------------------------------- Gemini CLI
+# Gemini keeps a session as one file, as seen on a real one (0.57):
+# ~/.gemini/tmp/<project>/chats/session-<when>-<id>.jsonl, where <project>
+# is the name ~/.gemini/projects.json gives the folder. Its first line says
+# which session it is; after that a line is a message -- type user, gemini
+# or info, with its time -- or a {"$set": ...} that replaces part of the
+# session, the whole list of messages included.
+GEMINI_HOME = Path.home() / ".gemini"
+_GEMINI_REF = _re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,80}):(session-[0-9A-Za-z-]{1,60})")
+
+
+def gemini_path(ref):
+    """A session's file from "<project>:<session file's name>", which
+    arrives in a query string: two plain names, and a file that is there."""
+    m = _GEMINI_REF.fullmatch(ref or "")
+    if not m or ".." in ref:
+        return None
+    f = GEMINI_HOME / "tmp" / m.group(1) / "chats" / (m.group(2) + ".jsonl")
+    return f if f.is_file() and not f.is_symlink() else None
+
+
+def gemini_cwd(path):
+    try:
+        return (path.parent.parent / ".project_root").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _is_gemini(path):
+    return (GEMINI_HOME / "tmp") in path.parents
+
+
+def gemini_session_for(cmd, name=""):
+    """"<project>:<session>" for a card's session, or "".
+
+    The one its own hooks named, where they are installed. Else the newest
+    session of the folder its definition works in: Gemini itself does not
+    say which process has which session open, so without hooks two Gemini
+    cards in one folder show the same one."""
+    said = gemini_said(name)[2] if name else ""
+    if said:
+        p = Path(said)
+        ref = "%s:%s" % (p.parent.parent.name, p.stem)
+        if p.suffix == ".jsonl" and p.parent.name == "chats" and gemini_path(ref) == p:
+            return ref
+    cwd = _codex_cwd(cmd)
+    if not cwd:
+        return ""
+    try:
+        proj = (json.loads((GEMINI_HOME / "projects.json").read_text()).get("projects") or {}).get(os.path.realpath(cwd))
+    except (OSError, ValueError, AttributeError):
+        proj = None
+    if not isinstance(proj, str):
+        return ""
+    best, at = "", 0
+    try:
+        for f in (GEMINI_HOME / "tmp" / proj / "chats").glob("session-*.jsonl"):
+            if f.stat().st_mtime > at:
+                best, at = f.stem, f.stat().st_mtime
+    except OSError:
+        pass
+    ref = "%s:%s" % (proj, best)
+    return ref if best and gemini_path(ref) else ""
+
+
+_GEMINI_SAID = {}                 # card -> (state, tool, session's file) as its hooks last said
+
+# What each of Gemini's hook events says of its session. BeforeTool comes
+# before the question, Notification is the question, AfterTool its answer.
+_GEMINI_EVENTS = {"SessionStart": "idle", "BeforeAgent": "working", "BeforeTool": "working",
+                  "AfterTool": "working", "Notification": "waiting", "AfterAgent": "idle", "SessionEnd": ""}
+
+
+def gemini_said(name):
+    """(state, the tool it asks about, its session's file) for the Gemini
+    card `name`, from roost-watch's log of its hooks -- where they are
+    installed (docs/harnesses.md); ("", "", "") where nothing has been heard.
+
+    The log is the last few hundred events of every agent, so what a quiet
+    session last said is remembered here rather than looked for again."""
+    for e in agent_events():
+        if e.get("name") != name:
+            continue
+        s = _GEMINI_EVENTS.get(e.get("event"))
+        if s is not None:
+            # Not every event names the file: the last that did stands.
+            _GEMINI_SAID[name] = (s, str(e.get("tool") or "") if s == "waiting" else "",
+                                  str(e.get("transcript_path") or "") or _GEMINI_SAID.get(name, ("", "", ""))[2])
+    return _GEMINI_SAID.get(name, ("", "", ""))
+
+
+def harness_state(harness, name, cmd):
+    """("working" | "waiting" | "idle" | "", tool) for a card of a harness
+    that says what it is doing; ("", "") for one that does not, or has not."""
+    if harness == "grok":
+        return grok_state(name, cmd)
+    if harness == "gemini":
+        return gemini_said(name)[:2]
+    if harness == "opencode":
+        # From its newest answer: finished or failed is idle, anything
+        # else is work. Its questions are not read yet.
+        sid = opencode_session_for(cmd)
+        return (opencode_conv(sid)["state"] if sid else ""), ""
+    if harness == "pi":
+        return pi_state(cmd), ""
+    return "", ""
+
+
+def _gemini_text(o):
+    c = o.get("content")
+    return c if isinstance(c, str) else _text_of(c)
+
+
+def _gemini_rows(o, rows, hidden, ts=None, full=False):
+    """One line of a Gemini session -> rows. Returns the hidden count.
+
+    The first message of every session is Gemini's own account of where it
+    is, in the user's role: not something typed."""
+    if isinstance(o.get("$set"), dict):
+        msgs = o["$set"].get("messages")
+        if isinstance(msgs, list):
+            # The whole conversation, again: what was read of it is replaced.
+            del rows[:]
+            if ts is not None:
+                del ts[:]
+            hidden = 0
+            for m in msgs:
+                if isinstance(m, dict):
+                    n = len(rows)
+                    hidden = _gemini_rows(m, rows, hidden, None, full)
+                    if ts is not None:
+                        ts.extend([_line_stamp(m)] * (len(rows) - n))
+        return hidden
+    t = o.get("type")
+    if t == "user":
+        text = _gemini_text(o)
+        if text.lstrip().startswith("<session_context>"):
+            return hidden + 1
+        rows.append(("user", text))
+    elif t == "gemini":
+        text = _gemini_text(o)
+        if text.strip():
+            rows.append(("assistant", text))
+        for call in o.get("toolCalls") or []:
+            if not isinstance(call, dict):
+                continue
+            if full:
+                rows.append(("tool " + str(call.get("name") or ""), json.dumps(call.get("args") or {}, indent=2)[:20000]))
+                if call.get("result") is not None:
+                    rows.append(("output", json.dumps(call.get("result"))[:20000]))
+            else:
+                hidden += 1
+    elif t:
+        hidden += 1                               # info, error: Gemini's own notices
+    return hidden
+
+
+def _gemini_turns(path, since):
+    """[{t, text}] typed into this session at or after `since`."""
+    import datetime as _dt
+    rows, ts = [], []
+    try:
+        for line in path.read_text(errors="replace").splitlines():
+            o = _jobj(line)
+            if isinstance(o, dict):
+                _gemini_rows(o, rows, 0, ts)
+                ts.extend([_line_stamp(o)] * (len(rows) - len(ts)))
+    except OSError:
+        return []
+    out = []
+    for (role, text), stamp in zip(rows, ts):
+        if role != "user" or not stamp:
+            continue
+        try:
+            t = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if t >= since:
+            out.append({"t": t, "text": text[:SAY_MAX + TURN_ROOM]})
+    return out
+
+
+# --------------------------------------------------------------------- Pi
+# Pi keeps a session as one file, as seen on a real one (1.12.0, format 3):
+# ~/.pi/agent/sessions/--<its folder, slashes as dashes>--/<when>_<id>.jsonl.
+# The first line says which session and folder; after it a line of type
+# "message" holds one -- role system, user, assistant or toolResult, its
+# content a list of parts -- and the other types are Pi's own bookkeeping
+# (the model chosen, the thinking level).
+PI_HOME = Path.home() / ".pi" / "agent"
+_PI_DONE = ("stop", "length", "error", "aborted")       # an answer that ends a turn, by its stopReason
+
+
+def pi_path(sid):
+    """A session's file by its id, which arrives in a query string: an id
+    and nothing else before it is looked for."""
+    if not _GROK_ID.fullmatch(sid or ""):
+        return None
+    return _found("pi", sid, lambda: (PI_HOME / "sessions").glob("*/*_%s.jsonl" % sid))
+
+
+def _is_pi(path):
+    return (PI_HOME / "sessions") in path.parents
+
+
+def pi_session_for(cmd):
+    """The id of the newest session of the folder a card works in, or "".
+    Pi does not say which process has which session, so two Pi cards in
+    one folder show the same one."""
+    cwd = _codex_cwd(cmd)
+    if not cwd:
+        return ""
+    d = PI_HOME / "sessions" / ("--" + os.path.realpath(cwd).strip("/").replace("/", "-") + "--")
+    best, at = "", 0
+    try:
+        for f in d.glob("*_*.jsonl"):
+            sid = f.stem.rsplit("_", 1)[-1]
+            if _GROK_ID.fullmatch(sid) and f.stat().st_mtime > at:
+                best, at = sid, f.stat().st_mtime
+    except OSError:
+        pass
+    return best
+
+
+def pi_cwd(path):
+    try:
+        with path.open("rb") as fh:
+            o = _jobj(fh.readline())
+        return str(o.get("cwd") or "") if isinstance(o, dict) else ""
+    except OSError:
+        return ""
+
+
+def _pi_rows(o, rows, hidden, full=False):
+    """One line of a Pi session -> rows. Returns the hidden count."""
+    if o.get("type") != "message" or not isinstance(o.get("message"), dict):
+        return hidden
+    m = o["message"]
+    role, content = m.get("role"), m.get("content")
+    parts = content if isinstance(content, list) else [{"type": "text", "text": content}] if isinstance(content, str) else []
+    if role in ("user", "assistant"):
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            t = p.get("type")
+            if t == "text" and isinstance(p.get("text"), str) and p["text"].strip():
+                rows.append((role, p["text"]))
+            elif t == "toolCall" and full:
+                rows.append(("tool " + str(p.get("name") or ""), json.dumps(p.get("arguments") or {}, indent=2)[:20000]))
+            elif t in ("toolCall", "thinking", "image"):
+                hidden += 1
+        # An answer that failed says so: otherwise it is a turn with no answer.
+        if role == "assistant" and m.get("stopReason") == "error":
+            rows.append(("assistant", "**The request failed**: %s" % str(m.get("errorMessage") or "no reason given")[:2000]))
+    elif role == "toolResult":
+        if full:
+            rows.append(("output", _text_of(parts)[:20000]))
+        else:
+            hidden += 1
+    elif role:
+        hidden += 1                               # system: Pi's own instructions
+    return hidden
+
+
+def pi_state(cmd):
+    """"working" | "idle" | "" for a Pi card, from the last message of its
+    session: an answer that ended its turn is idle; a message typed, a tool
+    called or a tool's result with no answer after it yet is work."""
+    sid = pi_session_for(cmd)
+    f = pi_path(sid) if sid else None
+    if f is None:
+        return ""
+    try:
+        with open(f, "rb") as fh:
+            size = fh.seek(0, 2)
+            fh.seek(max(0, size - 262144))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        o = _jobj(line)
+        if not isinstance(o, dict) or o.get("type") != "message" or not isinstance(o.get("message"), dict):
+            continue
+        m = o["message"]
+        if m.get("role") == "assistant":
+            return "idle" if m.get("stopReason") in _PI_DONE else "working"
+        if m.get("role") in ("user", "toolResult"):
+            return "working"
+    return "idle"                                 # a session nothing has been typed into
+
+
+def _pi_turns(path, since):
+    import datetime as _dt
+    out = []
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        o = _jobj(line)
+        if not isinstance(o, dict) or o.get("type") != "message":
+            continue
+        m = o.get("message") if isinstance(o.get("message"), dict) else {}
+        if m.get("role") != "user":
+            continue
+        try:
+            t = _dt.datetime.fromisoformat(str(o.get("timestamp") or "").replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        text = m.get("content") if isinstance(m.get("content"), str) else _text_of(m.get("content"))
+        if t >= since and text:
+            out.append({"t": t, "text": text[:SAY_MAX + TURN_ROOM]})
+    return out
+
+
+# --------------------------------------------------------------- OpenCode
+# OpenCode keeps every session in one SQLite database, as seen on a real
+# one (1.19.6): `session` (its folder, when it last changed), `message`
+# (whose it is, when, and a JSON of its role, its times, its error) and
+# `part` (a message's pieces: text, reasoning, a tool call, step marks).
+# Read only, and never held open: OpenCode itself is writing to it.
+OPENCODE_DB = Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+_OC_ID = _re.compile(r"ses_[A-Za-z0-9]{8,48}")
+_OC_CONV = {}                     # (session, full) -> (what the database was, the conversation)
+
+
+def _oc_query(sql, args=()):
+    import sqlite3
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % OPENCODE_DB, uri=True, timeout=2)
+        try:
+            return db.execute(sql, args).fetchall()
+        finally:
+            db.close()
+    except (sqlite3.Error, OSError, ValueError):
+        return []
+
+
+def opencode_path(sid):
+    """A session's place in the database, as a path the rest can carry: the
+    database's own with the session's id after it. The id arrives in a
+    query string, so it is an id, and of a session that is there."""
+    if not _OC_ID.fullmatch(sid or "") or not _oc_query("select 1 from session where id = ?", (sid,)):
+        return None
+    return OPENCODE_DB / sid
+
+
+def _is_opencode(path):
+    return path.parent == OPENCODE_DB
+
+
+def opencode_session_for(cmd):
+    """The id of the newest session of the folder a card works in, or "".
+    OpenCode does not say which process has which session, so two OpenCode
+    cards in one folder show the same one."""
+    cwd = _codex_cwd(cmd)
+    if not cwd:
+        return ""
+    hit = _oc_query("select id from session where directory = ? and time_archived is null "
+                    "order by time_updated desc limit 1", (os.path.realpath(cwd),))
+    return hit[0][0] if hit and _OC_ID.fullmatch(str(hit[0][0])) else ""
+
+
+def _oc_stamp(ms):
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms / 1000.0)) + ".%03dZ" % (int(ms) % 1000)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def opencode_conv(sid, full=False):
+    """{"rows", "ts", "hidden", "kinds", "ess", "state"} for a session: what
+    was typed and what was answered, and -- since an answer that failed is
+    the thing a person most needs to see -- the error where there was one.
+    Built again only when the database has been written to."""
+    try:
+        sig = tuple(Path(str(OPENCODE_DB) + x).stat().st_mtime if Path(str(OPENCODE_DB) + x).exists() else 0 for x in ("", "-wal"))
+    except OSError:
+        sig = (0, 0)
+    hit = _OC_CONV.get((sid, full))
+    if hit and hit[0] == sig:
+        return hit[1]
+    rows, ts, hidden, last = [], [], 0, None
+    parts = {}
+    for mid, data in _oc_query("select message_id, data from part where session_id = ? order by time_created, id", (sid,)):
+        o = _jobj(data) if isinstance(data, (str, bytes)) else None
+        if isinstance(o, dict):
+            parts.setdefault(mid, []).append(o)
+    for mid, created, data in _oc_query("select id, time_created, data from message where session_id = ? order by time_created, id", (sid,)):
+        m = _jobj(data) if isinstance(data, (str, bytes)) else None
+        if not isinstance(m, dict):
+            continue
+        role, n = m.get("role"), len(rows)
+        if role not in ("user", "assistant"):
+            continue
+        last = m
+        for p in parts.get(mid, []):
+            t = p.get("type")
+            if t == "text" and isinstance(p.get("text"), str) and p["text"].strip() and not p.get("synthetic"):
+                rows.append((role, p["text"]))
+            elif t == "tool" and full:
+                st = p.get("state") if isinstance(p.get("state"), dict) else {}
+                rows.append(("tool " + str(p.get("tool") or ""), json.dumps(st.get("input") or {}, indent=2)[:20000]))
+                if st.get("output") is not None:
+                    rows.append(("output", str(st.get("output"))[:20000]))
+            elif t in ("tool", "reasoning"):
+                hidden += 1
+        err = m.get("error") if isinstance(m.get("error"), dict) else None
+        if err:
+            msg = (err.get("data") or {}).get("message") if isinstance(err.get("data"), dict) else None
+            rows.append(("assistant", "**The request failed** (%s): %s" % (err.get("name") or "error", str(msg or err.get("message") or "")[:2000])))
+        ts.extend([_oc_stamp(created)] * (len(rows) - n))
+    # Working until the last answer says it is finished, or failed.
+    state = ""
+    if last is not None:
+        done = last.get("role") == "assistant" and ((last.get("time") or {}).get("completed") or last.get("error"))
+        state = "idle" if done else "working"
+    kinds = [_codex_kind(r, b) for r, b in rows]
+    c = {"rows": rows, "ts": ts, "hidden": hidden, "kinds": kinds,
+         "ess": [_codex_essential(kinds, rows, i) for i in range(len(rows))], "state": state}
+    _OC_CONV[(sid, full)] = (sig, c)
+    if len(_OC_CONV) > 64:
+        _OC_CONV.pop(next(iter(_OC_CONV)))
+    return c
+
+
+def opencode_turns(sid, since):
+    import datetime as _dt
+    c, out = opencode_conv(sid), []
+    for (role, text), stamp in zip(c["rows"], c["ts"]):
+        if role != "user" or not stamp:
+            continue
+        try:
+            t = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if t >= since:
+            out.append({"t": t, "text": text[:SAY_MAX + TURN_ROOM]})
+    return out
+
+
+def opencode_cwd(sid):
+    hit = _oc_query("select directory from session where id = ?", (sid,))
+    return str(hit[0][0]) if hit and hit[0][0] else ""
+
+
 def _claude_rows(o, rows, hidden):
     """One transcript line -> conversation rows. Returns the hidden count."""
     q = _queued(o)
@@ -7302,6 +8162,67 @@ def _goal_asked(o):
             if words and words.lower() not in ("pause", "resume", "clear"):
                 return {"objective": words[:2000], "t": str(o.get("timestamp") or "")[:40]}
     return None
+
+
+# Claude Code's own /goal (2.1.358, seen on a throwaway session): a
+# condition it checks before stopping, turn after turn, until a second model
+# judges it met. Each change is an attachment in its transcript:
+#
+#   {"type": "goal_status", "met": false, "sentinel": true, "condition": ...}   set
+#   {"type": "goal_status", "met": false|true, "condition": ..., "reason": ...}   a verdict after a turn
+#   {"type": "goal_status", "met": true, "sentinel": true, "condition": ...}    cleared by its owner
+#
+# There is no pause: it is active until met or cleared.
+_CGOAL_MARK = b'"goal_status"'
+_CGOAL = {}                       # path -> (size, the goal)
+
+
+def claude_goal(path, span=64 << 20):
+    """{"objective", "status": "active" | "achieved", "reason", "at"} from
+    the last goal_status record in a Claude transcript, or None: no goal,
+    or one its owner cleared. Read backwards from the end, the last `span`
+    bytes at most, and again only when the file has grown."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None
+    hit = _CGOAL.get(str(path))
+    if hit and hit[0] == size:
+        return hit[1]
+    goal, found = None, False
+    try:
+        with open(path, "rb") as fh:
+            end, carry, floor = size, b"", max(0, size - span)
+            while end > floor and not found:
+                start = max(floor, end - (4 << 20))
+                fh.seek(start)
+                buf = fh.read(end - start) + carry
+                k = buf.rfind(_CGOAL_MARK)
+                while k >= 0 and not found:
+                    a = buf.rfind(b"\n", 0, k) + 1
+                    b = buf.find(b"\n", k)
+                    if a == 0 and start > floor:
+                        break                   # its line starts in the chunk before
+                    line = buf[a:b if b >= 0 else len(buf)]
+                    # The words also sit inside what an agent read or wrote
+                    # about goals: only the record itself counts, and it is short.
+                    o = _jobj(line) if len(line) < (64 << 10) else None
+                    att = o.get("attachment") if isinstance(o, dict) and o.get("type") == "attachment" else None
+                    if isinstance(att, dict) and att.get("type") == "goal_status" and isinstance(att.get("condition"), str):
+                        found = True
+                        if not (att.get("met") and att.get("sentinel")):
+                            goal = {"objective": att["condition"], "status": "achieved" if att.get("met") else "active",
+                                    "reason": str(att.get("reason") or "")[:4000], "at": str(o.get("timestamp") or "")}
+                    k = buf.rfind(_CGOAL_MARK, 0, a) if a > 0 else -1
+                cut = buf.find(b"\n")
+                carry = buf[:cut] if cut >= 0 else buf
+                end = start
+    except OSError:
+        return None
+    _CGOAL[str(path)] = (size, goal)
+    if len(_CGOAL) > 256:
+        _CGOAL.pop(next(iter(_CGOAL)))
+    return goal
 
 
 def goal_of_file(path):
@@ -7447,6 +8368,8 @@ def rollout_conv(path, _depth=0):
 
     Returns {"rows", "hidden", "kinds", "ess"}. Rows are (role, text) for
     user and assistant entries only."""
+    if _is_opencode(path):                 # not a file of lines: a session in OpenCode's database
+        return opencode_conv(path.name)
     own = _rollout_conv_one(path)
     # A forked codex thread is its parent's conversation up to the fork, then
     # its own (see _codex_meta). The parent is read the same way, so a fork
@@ -7528,7 +8451,7 @@ def _conv_v():
         import hashlib
         import inspect
         src = "".join(inspect.getsource(f) for f in (
-            _rollout_conv_locked, _claude_rows, _text_of, _goal_of, _goal_text, _questions_of, _line_stamp))
+            _rollout_conv_locked, _claude_rows, _grok_rows, _gemini_rows, _pi_rows, _text_of, _goal_of, _goal_text, _questions_of, _line_stamp))
         _CONV_V.append(hashlib.sha1(src.encode()).hexdigest()[:16])
     return _CONV_V[0]
 
@@ -7675,6 +8598,9 @@ def _rollout_conv_locked(path, key):
     stamp = ""
     # Which transcript this is, decided by where it lives.
     is_claude = CLAUDE_PROJECTS in path.parents
+    is_grok = _is_grok(path)
+    is_gemini = _is_gemini(path)
+    is_pi = _is_pi(path)
     try:
         with path.open("rb") as fh:
             fh.seek(c["off"])
@@ -7697,6 +8623,15 @@ def _rollout_conv_locked(path, key):
                     stamp = _line_stamp(o)
                     if is_claude:
                         hidden = _claude_rows(o, rows, hidden)
+                        continue
+                    if is_grok:
+                        hidden = _grok_rows(o, rows, hidden)
+                        continue
+                    if is_gemini:
+                        hidden = _gemini_rows(o, rows, hidden, ts)
+                        continue
+                    if is_pi:
+                        hidden = _pi_rows(o, rows, hidden)
                         continue
                     g = _goal_of(o)
                     if g:
@@ -7735,6 +8670,11 @@ def _rollout_conv_locked(path, key):
     except OSError:
         pass
     ts.extend([stamp] * (len(rows) - len(ts)))
+    # Gemini can write its whole conversation again (see _gemini_rows): the
+    # copy kept on disk is then not a beginning of this one, so it is
+    # written afresh rather than added to.
+    if is_gemini:
+        c["saved"] = None
 
     c["hidden"] = hidden
     c["size"], c["mtime"] = st.st_size, st.st_mtime
@@ -7838,6 +8778,9 @@ def codex_html(path, items, skip=0, frm=None, md=True, base="", conv=False):
         keep = [i for i in range(len(rows)) if kinds[i] in ("ask", "say", "mark")]
         return _codex_render(rows, kinds, ess, keep, items, skip, frm, md, base, c.get("ts") or ())
 
+    if _is_opencode(path):
+        c = opencode_conv(path.name, full=True)
+        return _codex_render(c["rows"], c["kinds"], c["ess"], list(range(len(c["rows"]))), items, skip, frm, md, base, c["ts"])
     rows, ts, stamp = [], [], ""
     # The machinery-included path reads the file whole, and it has to know
     # both formats too -- the cached path is not the only reader.
@@ -7866,6 +8809,15 @@ def codex_html(path, items, skip=0, frm=None, md=True, base="", conv=False):
                 stamp = _line_stamp(o)
                 if claude:
                     _claude_full(o, rows)
+                    continue
+                if _is_grok(path):
+                    _grok_rows(o, rows, 0, full=True)
+                    continue
+                if _is_gemini(path):
+                    _gemini_rows(o, rows, 0, ts, full=True)
+                    continue
+                if _is_pi(path):
+                    _pi_rows(o, rows, 0, full=True)
                     continue
                 g = _goal_of(o)
                 if g:
@@ -7946,14 +8898,14 @@ def codex_quiet_for(cmd):
     # codex_files reports the file's NAME, not its path -- stat-ing that was
     # a FileNotFoundError swallowed by the except, so every session looked
     # busy. The listing carries the mtime itself now.
-    mine = [x for x in codex_files(40) if x.get("cwd") == want]
+    mine, stirred = _codex_mine(want)
     newest = max((x.get("mt", 0) for x in mine), default=0.0)
     # No transcript at all means it has not started a conversation yet -- a
     # fresh codex sitting on its trust prompt or its composer. That is
     # waiting, not working.
     if not newest:
         return True
-    quiet = time.time() - newest
+    quiet = time.time() - max(newest, stirred)
     if quiet <= CODEX_QUIET_S:
         return False
     # Quiet is not finished. Compacting, codex writes nothing for minutes --
@@ -7970,23 +8922,103 @@ def codex_quiet_for(cmd):
 CODEX_OPEN_MAX_S = 1800
 
 
+def _codex_mine(want):
+    """(a folder's own threads, when anything of codex's in that folder was
+    last written). The second counts codex's helper threads too: while its
+    reviewer is passing on a command, or an agent it spawned is working, the
+    session's own thread is silent and the session is not idle. Its own
+    thread is what is read; all of them are what says it is stirring."""
+    every = [x for x in codex_files(80, helpers=True) if x.get("cwd") == want]
+    own = {x["file"] for x in codex_files(80)}
+    return [x for x in every if x["file"] in own], max((x.get("mt", 0) for x in every), default=0.0)
+
+
+_TURN_RE = _re.compile(rb'"type"\s*:\s*"(task_started|task_complete|turn_aborted)"')
+_TURN = {}                        # path -> (inode, how far it has been read, the last marker seen)
+
+
 def codex_turn_open(path):
     """True when a rollout's last turn marker opens a turn: task_started with
-    no task_complete or turn_aborted after it. Read from the end only."""
+    no task_complete or turn_aborted after it.
+
+    However far back that marker is. It was looked for in the last 512 KB,
+    and a turn in persistent mode runs for hours and writes tens of
+    megabytes: the marker was long gone from that window, the turn read as
+    closed, and the first forty quiet seconds -- a long command, the
+    reviewer at work -- turned a working session's card blue. The file is
+    read back to its last marker once, and after that only what has been
+    added to it."""
+    key = str(path)
     try:
+        st = os.stat(path)
+        hit = _TURN.get(key)
         with open(path, "rb") as fh:
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(max(0, size - (512 << 10)))
-            tail = fh.read()
+            if hit and hit[0] == st.st_ino and hit[1] <= st.st_size:
+                last, at = hit[2], hit[1]
+                fh.seek(max(0, at - 64))                    # a marker cut in two by the last read
+                for m in _TURN_RE.finditer(fh.read()):
+                    last = m.group(1)
+            else:
+                last, end = None, st.st_size
+                while end > 0 and last is None:
+                    start = max(0, end - (4 << 20))
+                    fh.seek(start)
+                    for m in _TURN_RE.finditer(fh.read(end - start + 64)):
+                        last = m.group(1)
+                    end = start
     except OSError:
         return False
-    last = None
-    for m in _re.finditer(rb'"type"\s*:\s*"(task_started|task_complete|turn_aborted)"', tail):
-        last = m.group(1)
+    if len(_TURN) > 500:
+        _TURN.clear()
+    _TURN[key] = (st.st_ino, st.st_size, last)
     return last == b"task_started"
 
 CODEX_ASK_QUIET_S = 60
+CODEX_WATCH_MS = 60000           # a call that says it will wait this long or more is a wait
+
+
+def codex_watching(cmd):
+    """True when the session is inside a turn but only looking in on
+    something now and then: it started a job and is waiting on it.
+
+    Two ways it shows. The last call in its thread is a poll -- write_stdin
+    with nothing to write, or any call that announces a wait of a minute or
+    more -- which is how codex watches a running command. Or the turn is
+    open and nothing of codex's in the folder has been written for a while.
+    Neither is finished, and neither wants anything: it is not idle (blue),
+    and it is not what a person would call hard at work either."""
+    want = _codex_cwd(cmd)
+    if not want:
+        return False
+    mine, stirred = _codex_mine(want)
+    rec = max(mine, key=lambda x: x.get("mt", 0), default=None)
+    p = _codex_path(rec["file"]) if rec else None
+    if p is None or not codex_turn_open(p):
+        return False
+    if time.time() - max(rec.get("mt", 0), stirred) > CODEX_QUIET_S:
+        return True
+    try:
+        size = p.stat().st_size
+        with open(p, "rb") as fh:
+            fh.seek(max(0, size - (256 << 10)))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        o = _jobj(line)
+        pl = (o or {}).get("payload") or {}
+        if (o or {}).get("type") != "response_item":
+            continue
+        t = pl.get("type")
+        if t in ("function_call", "custom_tool_call", "local_shell_call"):
+            raw = pl.get("input") or pl.get("arguments") or ""
+            raw = raw if isinstance(raw, str) else json.dumps(raw)
+            if _re.search(r'write_stdin\(\s*\{[^}]*chars\s*:\s*""', raw):
+                return True
+            return any(int(n) >= CODEX_WATCH_MS for n in _re.findall(r'yield_time_ms"?\s*:\s*(\d{1,9})', raw))
+        if t == "message":
+            return False                  # it has said something since: thinking, not waiting
+    return False
 
 
 def codex_awaiting(cmd):
@@ -8032,9 +9064,13 @@ def codex_pending(cmd):
     want = _codex_cwd(cmd)
     if not want:
         return None
-    rec = max((x for x in codex_files(40) if x.get("cwd") == want),
-              key=lambda x: x.get("mt", 0), default=None)
-    if not rec or time.time() - rec.get("mt", 0) < CODEX_ASK_QUIET_S:
+    mine, stirred = _codex_mine(want)
+    rec = max(mine, key=lambda x: x.get("mt", 0), default=None)
+    # Quiet, counting codex's helpers: a call waiting on the reviewer's
+    # verdict is the last thing in the session's own thread, with nothing
+    # after it, for as long as the reviewer takes -- and is not a question
+    # put to anyone.
+    if not rec or time.time() - max(rec.get("mt", 0), stirred) < CODEX_ASK_QUIET_S:
         return None
     p = _codex_path(rec["file"])
     if p is None:
@@ -8057,9 +9093,26 @@ def codex_pending(cmd):
         if o.get("type") != "response_item":
             continue
         if t in ("function_call", "custom_tool_call", "local_shell_call"):
+            # A call that says how long it will wait is waiting, not asking,
+            # until that long has passed: codex polls a running command with
+            # "yield_time_ms": 120000 and writes nothing for those two
+            # minutes. Taken for a question, the page offered "Yes, run it"
+            # for a command already running -- a "y" typed into the session
+            # -- and held back every message meanwhile.
+            raw = pl.get("input") or pl.get("arguments") or ""
+            raw = raw if isinstance(raw, str) else json.dumps(raw)
+            waits = [int(n) for n in _re.findall(r'yield_time_ms"?\s*:\s*(\d{1,9})', raw)]
+            if waits and time.time() - rec.get("mt", 0) < max(waits) / 1000.0 + CODEX_YIELD_GRACE_S:
+                return None
             return {"command": _call_text(pl)[:2000]}
         return None
     return None
+
+
+CODEX_YIELD_GRACE_S = 20         # past the wait a call announced, before it is taken for a question
+
+
+CLAUDE_WATCHING = "shell"        # Claude Code's status for a turn ended with a job of its own still running
 
 
 def session_ask(name):
@@ -8071,13 +9124,35 @@ def session_ask(name):
     if card in FOLDERS:
         cc, _ = waiting_for(card, FOLDERS[card])
         state = {"waiting": "waiting", "idle": "idle"}.get(cc, "working" if cc else "idle")
-        return {"kind": "claude", "state": state, "command": None,
+        # Its turn is over and a job it started is still running: Claude
+        # Code's record then says "shell" (seen on this very server's own
+        # session, a test suite running behind it). Taken for work, the page
+        # said "working" over a terminal that had stopped, for a quarter of
+        # an hour at a time.
+        return {"kind": "claude", "state": state, "watching": cc == CLAUDE_WATCHING, "command": None,
                 "text": ("Claude Code is asking a question in the terminal"
                          if state == "waiting" else "")}
     try:
         cmd = (Path.home() / ".dtach" / (name + ".cmd")).read_text()
     except OSError:
         return {"kind": "", "state": "", "command": None, "text": ""}
+    harness = ccmsg.harness_of_cmd(cmd) or "codex"
+    if harness != "codex":
+        # A harness whose state roost cannot read yet: a question seen on
+        # its screen by an open terminal tab is all that is known. Nothing
+        # is said of working or idle -- that would be a codex session's, in
+        # the same folder, or a guess.
+        said = screen_says(name)
+        asking = bool(replay_asking(name) or (said and said.get("asking")))
+        label = HARNESS_INFO.get(harness, {}).get("label", harness)
+        # Grok says what it is doing in its own event log, Gemini through
+        # its hooks (level 3).
+        state, tool = harness_state(harness, name, cmd)
+        if state == "waiting" and not asking:
+            return {"kind": harness, "state": "waiting", "command": None,
+                    "text": "%s is asking to use %s, in the terminal" % (label, tool or "a tool")}
+        return {"kind": harness, "state": "waiting" if asking else state, "command": None,
+                "text": "%s is asking a question in the terminal" % label if asking else ""}
     pend = codex_pending(cmd)
     said = screen_says(name)
     if pend or replay_asking(name) or (said and said.get("asking")):
@@ -8085,8 +9160,11 @@ def session_ask(name):
                 "command": pend["command"] if pend else None,
                 "text": ("codex is asking to run a command" if pend
                          else "codex is asking a question in the terminal")}
-    return {"kind": "codex", "state": "idle" if codex_quiet_for(cmd) else "working",
+    quiet = codex_quiet_for(cmd)
+    return {"kind": "codex", "state": "idle" if quiet else "working",
             "command": None, "text": "",
+            # In a turn, but only looking in on a job it started.
+            "watching": (not quiet) and codex_watching(cmd),
             # Which panel of a split screen has the keyboard, when known:
             # each thread's page says so before a message is typed.
             "panel": codex_panel(name)}
@@ -8227,21 +9305,35 @@ def term_entries():
         # working or waiting for me" comes from its rollout: a session that
         # is thinking appends to that file constantly, and one waiting at its
         # prompt has not touched it for a while.
-        quiet = codex_quiet_for(cmd)
+        # Which harness it starts. What follows reads codex's rollouts, by
+        # folder: asked of another harness's card it would be told about a
+        # codex session that happens to share the folder. For those, what
+        # the session is doing is not known yet (docs/harnesses.md, level
+        # 3), and the card says running and no more.
+        harness = ccmsg.harness_of_cmd(cmd) or "codex"
+        is_codex = harness == "codex"
+        quiet = codex_quiet_for(cmd) if is_codex else False
         # An open tab may have seen the screen stop on a question. That beats
         # the transcript's silence, which cannot tell "finished" from "asked".
         said = screen_says(n) or {}
-        pend = codex_pending(cmd)
-        asking = bool(said.get("asking")) or replay_asking(n) or bool(pend)
+        pend = codex_pending(cmd) if is_codex else None
+        gstate, gtool = harness_state(harness, n, cmd)
+        asking = bool(said.get("asking")) or replay_asking(n) or bool(pend) or gstate == "waiting"
         # What the card says it is asking: the page's own words for it when a
         # tab saw the screen, else the command the transcript says is waiting.
         # Without a page there is no `said` -- reading it as one took the
         # whole dashboard down the first time a codex waited unwatched.
-        question = said.get("text") or (("run: " + pend["command"]) if pend else "")
+        question = said.get("text") or (("run: " + pend["command"]) if pend else "") \
+            or (("asking to use " + (gtool or "a tool")) if gstate == "waiting" else "")
         out.append({
+            # kind stays "codex" for every terminal card: it is what the
+            # page asks to know how the card is started and stopped. Which
+            # agent it is, is `harness`.
             "name": "term:" + n, "label": n, "kind": "codex",
+            "harness": harness, "hlabel": harness_label(cmd),
             "state": "running" if (d / n).is_socket() else "stopped",
-            "cc": "waiting" if asking else ("idle" if quiet else "busy"),
+            "cc": "waiting" if asking else {"idle": "idle", "working": "busy"}.get(gstate, "unknown") if not is_codex
+                  else "idle" if quiet else "watching" if codex_watching(cmd) else "busy",
             "rc": False, "count": 0, "model": "", "link": "",
             "note": "",
             "ask": ask_for(n, _codex_cwd(cmd), "waiting" if asking else ""),
@@ -8655,6 +9747,10 @@ def status_all():
             count = len(infos)
             if infos:
                 cc = infos[0].get("status", "")
+                # Waiting on a job it started: the colour between working
+                # and idle, as a codex card has (session_ask).
+                if cc == CLAUDE_WATCHING:
+                    cc = "watching"
                 bridge = infos[0].get("bridgeSessionId") or ""
                 rc = bool(bridge)
                 # Built from the session record rather than scraped out of the
@@ -8737,6 +9833,11 @@ PAGE = """<!doctype html>
   .waited { font-size: .68rem; font-weight: 600; color: #c9a7f0; white-space: nowrap;
             border: 1px solid #4a3a66; border-radius: 999px; padding: .05rem .45rem; }
   #hdr #new { color: #7aa7ff; margin-left: auto; }
+  /* Which build this is, small, before the buttons: it takes their place
+     at the right, and they follow it. */
+  #hdr #build { margin-left: auto; font-size: .72rem; font-weight: 400; color: #6f6f76;
+                font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #hdr #build + #new { margin-left: .1rem; }
   #hdr #cog { background: none; border: 0; padding: .3rem .4rem; margin: 0; color: #7aa7ff;
               border-radius: 8px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   #hdr #cog svg { display: block; }
@@ -8755,6 +9856,8 @@ PAGE = """<!doctype html>
   #cog.warn { box-shadow: 0 0 0 2px #e0a84a inset; }
   #cog.bad { box-shadow: 0 0 0 2px #e0705c inset; }
   #manage label.opt { display: flex; align-items: center; gap: .5rem; color: #e8e8ea; padding: .25rem 0; }
+  #manage label.opt .beta { font-size: .7rem; letter-spacing: .04em; text-transform: uppercase; color: #e0b458;
+                            border: 1px solid #7a6330; border-radius: 999px; padding: 0 .4rem; flex: none; }
   #manage label.opt input { width: 1.15rem; height: 1.15rem; flex: none; accent-color: var(--c-accent, #6aa9ff); }
   #manage button { font: inherit; font-size: .82rem; font-weight: 600; color: #fff;
                    background: #26262c; border: 1px solid #44444e; border-radius: 999px;
@@ -8872,6 +9975,10 @@ PAGE = """<!doctype html>
   .gray   { background: #4a4a50; }
   .yellow { background: #b8860b; }
   .green  { background: #2e7d32; }
+  /* In a turn, looking in on a job now and then: darker, towards the blue. */
+  .pine   { background: #1d5a4a; }
+  /* Running, state not known (a harness roost cannot read it of yet). */
+  .slate  { background: #3a4654; }
   /* Waiting for you, rather than working. */
   .blue   { background: #1f4e79; }
   /* Stopped on a question and going nowhere until it is answered. */
@@ -9006,6 +10113,7 @@ PAGE = """<!doctype html>
     <span>roost</span>
   </button>
   <span class="hint">tap a session for its actions</span>
+  <span id="build" title="roost build __BUILDTITLE__">__BUILDNO__</span>
   <button id="new" type="button" title="new session — pick a repository">
     <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"
          fill="none" stroke="currentColor" stroke-width="1.9"
@@ -9311,7 +10419,21 @@ function rowcurSet(key, name) {
 function isDown(s) { return s.kind === "codex" ? s.state !== "running" : s.state === "dead"; }
 function colourOf(s) {
   if (isDown(s)) return "gray";
-  return s.cc === "waiting" ? "purple" : s.cc === "idle" ? "blue" : "green";
+  return s.cc === "waiting" ? "purple" : s.cc === "idle" ? "blue" : s.cc === "watching" ? "pine"
+       : s.cc === "unknown" ? "slate" : "green";
+}
+// The agent programs that may be started: the two there always were, and
+// what has been switched on in the cog and is installed (api/harnesses).
+let HARNESSES = [{ name: "claude", label: "Claude Code" }, { name: "codex", label: "codex" }];
+const hLabel = (n) => (HARNESSES.find((h) => h.name === n) || {}).label || n;
+async function harnessLoad() {
+  try {
+    const all = await (await fetch("api/harnesses", { cache: "no-store" })).json();
+    if (!Array.isArray(all)) return null;
+    HARNESSES = all.filter((h) => h.on && h.installed).map((h) => ({ name: h.name, label: h.label }));
+    if (typeof pagentDraw === "function") pagentDraw();
+    return all;
+  } catch (e) { return null; }
 }
 
 function render(sessions) {
@@ -9523,13 +10645,19 @@ function cardFor(s, row) {
     // Three live states, and the server already knows all three -- this costs
     // nothing beyond reading a field that was in the payload anyway.
     //   green  working
+    //   pine   in a turn, but only looking in on something now and then: a
+    //          job it started and is waiting on. Between green and blue,
+    //          and never blue -- it has not finished and wants nothing
     //   blue   idle: finished, waiting for the next instruction
     //   purple stopped ON something: a prompt, a permission, a trust dialog
     const asking = !down && s.cc === "waiting";
     const idle = !down && s.cc === "idle";
     const card = document.createElement("div");
+    //   slate  running, and what it is doing is not known: a harness roost
+    //          cannot read the state of yet. Not green -- that would be a claim
     card.className = "sess " + (down ? "gray"
-                                : asking ? "purple" : idle ? "blue" : "green");
+                                : asking ? "purple" : idle ? "blue" : s.cc === "watching" ? "pine"
+                                : s.cc === "unknown" ? "slate" : "green");
     card.setAttribute("role", "button");
     card.tabIndex = 0;
 
@@ -9544,7 +10672,9 @@ function cardFor(s, row) {
     top.appendChild(nm);
     const k = document.createElement("span");
     k.className = "kind";
-    k.textContent = s.kind === "codex" ? "codex" : "Claude Code";
+    // Which agent program it is: a terminal card says its own (codex, Grok
+    // Build, ...), every other card is Claude Code.
+    k.textContent = s.kind === "codex" ? (s.hlabel || "codex") : "Claude Code";
     top.appendChild(k);
     // How long this session waited on you in the last day: on its own card,
     // where it can be acted on, not as one total for all of them.
@@ -9780,7 +10910,7 @@ function forkButton(s, bar) {
     const back = document.createElement("button");
     back.type = "button"; back.textContent = "‹"; back.title = "back";
     back.onclick = (ev) => { ev.stopPropagation(); bar.classList.remove("arm"); bar.textContent = ""; bar.append(...keep); };
-    bar.append(back, say, mk("claude", "Claude Code"), mk("codex", "codex"));
+    bar.append(back, say, ...HARNESSES.map((h) => mk(h.name, h.label)));
   };
   return b;
 }
@@ -9937,6 +11067,7 @@ async function mgLoad(fresh) {
   let j;
   try { j = await (await fetch("api/manage" + (fresh ? "?fresh=1" : ""), { cache: "no-store" })).json(); }
   catch (e) { mg.textContent = "could not ask the server: " + e; return; }
+  mgHarness = await harnessLoad();
   mgDraw(j);
   healthPeek(true);
   if (j.job && j.job.running) mgTimer = setTimeout(mgLoad, 2000);
@@ -9970,6 +11101,7 @@ function mgButton(agent, scope, text, off) {
 // when the cog is opened and at most once a minute with the dashboard's own
 // refresh; never on a timer of its own.
 let healthAt = 0, healthLast = null;
+let mgHarness = null;            // what api/harnesses last said, for the cog's switches
 async function healthPeek(now) {
   if (!now && Date.now() - healthAt < 60000) return;
   healthAt = Date.now();
@@ -10044,6 +11176,42 @@ function mgDraw(j) {
       box.append(rows);
     }
     mg.append(box);
+  }
+  // The agent programs a new session may be started with (docs/harnesses.md).
+  // Claude Code and codex are always offered; the others are switched on
+  // here, and are offered once they are and their program is installed. A
+  // session there already is keeps working either way.
+  if (mgHarness) {
+    const hb = mgEl("div", "ag");
+    hb.dataset.agent = "harnesses";
+    hb.append(mgEl("h2", "", "Harnesses"));
+    for (const h of mgHarness) {
+      const lab = mgEl("label", "opt"), cb = mgEl("input");
+      cb.type = "checkbox"; cb.dataset.harness = h.name; cb.checked = !!h.on; cb.disabled = !!h.fixed;
+      cb.onchange = async () => {
+        cb.disabled = true;
+        try {
+          const r = await (await fetch("api/harnesses?name=" + encodeURIComponent(h.name) + "&on=" + (cb.checked ? 1 : 0),
+                                       { method: "POST" })).json();
+          if (r.error) document.getElementById("msg").textContent = r.error;
+        } catch (err) { document.getElementById("msg").textContent = String(err); }
+        mgLoad();
+      };
+      lab.append(cb, " " + h.label);
+      // Everything but the two roost was written for is newer here and
+      // less tried: said beside its name.
+      if (h.beta) lab.append(" ", mgEl("span", "beta", "beta"));
+      if (!h.fixed && !h.installed) lab.append(" \\u2014 not installed here");
+      hb.append(lab);
+      const notes = [];
+      if (h.level < 2) notes.push("terminal and messages only for now: no web view of its conversation, and its card does not say what it is doing");
+      if (h.billing) notes.push(h.billing);
+      // A variant is defined in the config file, not here: said, with the
+      // options it starts its harness with.
+      if (h.variant_of) notes.unshift("a variant of " + hLabel(h.variant_of) + ", started with: " + h.args + " \\u2014 defined in config.json");
+      if ((!h.fixed || h.variant_of) && notes.length) hb.append(mgEl("div", "names", notes.join(" \\u00b7 ")));
+    }
+    mg.append(hb);
   }
   // Not the server's but this browser's: what a session's page keeps ready
   // of the sessions seen lately, for a swipe to one (see the session page,
@@ -10250,7 +11418,7 @@ pnew.onclick = () => pnewmode(!pNew);
 pname.oninput = () => { if (pNew) pact(); };
 
 function pact() {
-  const what = pAgent === "codex" ? "codex" : "Claude Code";
+  const what = hLabel(pAgent);
   if (pNew) {
     const nm = pname.value.trim();
     const where = pSelNode ? pSelNode.name : (pRoot.split("/").pop() || pRoot);
@@ -10292,10 +11460,26 @@ function pagent(which) {
   pAgent = which;
   document.getElementById("pclaude").classList.toggle("on", which === "claude");
   document.getElementById("pcodex").classList.toggle("on", which === "codex");
+  document.querySelectorAll("button.pmore").forEach((b) => b.classList.toggle("on", b.dataset.agent === which));
   pact();
 }
 document.getElementById("pclaude").onclick = () => pagent("claude");
 document.getElementById("pcodex").onclick = () => pagent("codex");
+// The harnesses switched on besides, after the two: a button each.
+function pagentDraw() {
+  document.querySelectorAll("button.pmore").forEach((b) => b.remove());
+  let after = document.getElementById("pcodex");
+  for (const h of HARNESSES) {
+    if (h.name === "claude" || h.name === "codex") continue;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "pmore"; b.dataset.agent = h.name; b.textContent = h.label;
+    b.onclick = () => pagent(h.name);
+    after.after(b);
+    after = b;
+  }
+  if (!HARNESSES.some((h) => h.name === pAgent)) pagent("claude");
+}
+harnessLoad();
 
 function pdraw() {
   if (!pTree) return;
@@ -10436,6 +11620,7 @@ document.getElementById("home").onclick = () => {
 </body>
 </html>
 """.replace("__FILESICON__", files_icon(24)) \
+   .replace("__BUILDNO__", _html.escape(BUILD_NO)).replace("__BUILDTITLE__", _html.escape(BUILD_NO + " (" + BUILD + ")", quote=True)) \
    .replace("__GHSRC__", _js([s.get("org") or s.get("user") or "" for s in REPO_SOURCES]))
 
 
@@ -11379,6 +12564,12 @@ __SCROLLCSS__
   :is(#hist,#swpane) .e.user.pending::before { content: "queued"; display: block; text-align: right;
                                 font-size: .7rem; color: var(--c-muted); margin-bottom: .15rem; }
   :is(#hist,#swpane) .e.user.pending.sending::before { content: "sending…"; }
+  /* The line that says there is no conversation to show: with room at its
+     left -- at the pane's edge its first letter was cut in half. */
+  :is(#hist,#swpane) > em.notx { display: block; padding: .5rem .9rem; color: #9a9aa0; }
+  :is(#hist,#swpane) .e.user.pending.typed { cursor: pointer; }
+  :is(#hist,#swpane) .e.user.pending.typed:not(.sending)::before {
+    content: "typed into its terminal · the answer is on the terminal tab · tap to dismiss"; }
   #term { flex: 1 1 auto; border: 0; width: 100%; display: block; }
   /* Behind the web view the terminal stays laid out at the size it will
      have when shown -- the whole area under the header -- only invisible.
@@ -11761,7 +12952,7 @@ __SCROLLCSS__
 // let: a page opened before its session has a transcript -- a codex makes
 // its file on the first message -- finds it later (findTranscript).
 let FILE = __FILE__;
-const KIND = __KIND__;              // "codex" for a codex terminal, else ""
+const KIND = __KIND__;              // "codex" for a codex terminal, another harness's name for its, else ""
 // A codex session with a side chat has a page for each thread, on the one
 // terminal. VIEW is the name this page was opened under ("x", "x-side");
 // SIDE is 0 for the main thread, 1 for the first side chat. A message says
@@ -11840,6 +13031,7 @@ async function refreshTurns() {
     if (j.turns) userTurns = j.turns;
   } catch (e) {}
 }
+let NOCONV = __NOCONV__;                         // a harness below level 2 (docs/harnesses.md)
 const DISMISSED = "roost-dismissed-" + "__NAME__";
 function dismissedSet() {
   try { return new Set(JSON.parse(localStorage.getItem(DISMISSED) || "[]")); }
@@ -11856,6 +13048,11 @@ function showPending() {
     if (fate === "recorded") return false;
     if (gone.has(Math.round(p.t))) return false;
     p.el.classList.toggle("lost", fate === "lost");
+    // A harness whose conversation cannot be read has nothing to settle a
+    // message against: "queued" stayed for good under one Grok had long
+    // answered, and the session looked stuck. It was typed in; say that,
+    // and where the answer is.
+    p.el.classList.toggle("typed", NOCONV);
     return true;
   });
   sayPending.forEach((p) => hist.appendChild(p.el));
@@ -11950,6 +13147,33 @@ async function findTranscript() {
   } catch (e) {}
 }
 
+// What is up, made into what the server now sends, entry by entry: one that
+// is the same is left on the page untouched, the others taken off or put in
+// around it. Taking everything down for a conversation that had gained two
+// entries was a flash of the whole page a moment after a swipe showed it --
+// every time, for a session at work, since its kept copy is always a little
+// behind. False when what is up is not what was sent last (then it is
+// replaced, as before) or nothing of it is still there.
+function histMerge(html) {
+  if (!shownHtml) return false;
+  const parse = (h) => { const t = document.createElement("template"); t.innerHTML = h; return [...t.content.children]; };
+  const was = parse(shownHtml).map((e) => e.outerHTML);
+  const now = parse(html);
+  const up = [...hist.children].filter((e) => !e.classList.contains("pending"));
+  if (!was.length || was.length !== up.length) return false;
+  const want = now.map((e) => e.outerHTML);
+  if (!want.some((w) => was.includes(w))) return false;
+  let i = 0;
+  now.forEach((el, n) => {
+    const k = was.indexOf(want[n], i);
+    if (k < 0) { hist.insertBefore(el, i < up.length ? up[i] : hist.querySelector(":scope > .pending")); return; }
+    for (; i < k; i++) up[i].remove();
+    i = k + 1;
+  });
+  for (; i < up.length; i++) up[i].remove();
+  return true;
+}
+
 async function tick(force) {
   // Not while something in it is selected: rebuilding it drops the
   // selection, and with an agent at work it changes every few seconds --
@@ -11962,7 +13186,11 @@ async function tick(force) {
   if (!FILE) await findTranscript();
   if (!FILE) {
     if (hist.querySelector(":scope > em.notx")) { showPending(); return; }
-    hist.innerHTML = '<em class="notx">no transcript for this session</em>';
+    // A harness whose conversation roost cannot read yet (docs/harnesses.md,
+    // below level 2) says so, rather than that a transcript went missing.
+    hist.innerHTML = NOCONV
+      ? '<em class="notx">the web view does not show this harness\\u2019s conversation yet: use the terminal tab. Messages sent from here still reach it.</em>'
+      : '<em class="notx">no transcript for this session</em>';
     shownHtml = null;
     firstPaintDone();
     showPending();          // a new session's messages still show, queued
@@ -12017,6 +13245,14 @@ async function tick(force) {
       if (part === "above") hist.prepend(t.content); else hist.append(t.content);
       shownHtml = j.html;
       typeset(hist);     // only what is new: what it has done it leaves alone
+      applyDetailed();
+      applyAll();
+    } else if (j.html !== shownHtml && histMerge(j.html)) {
+      // A session at work has moved on since its copy was kept: the last
+      // screenful is not the same thirty entries, and neither end of it is
+      // what is up. Entries that are the same stay as they are.
+      shownHtml = j.html;
+      typeset(hist);
       applyDetailed();
       applyAll();
     } else if (j.html !== shownHtml) {
@@ -13240,8 +14476,66 @@ async function goalPerTap() {
   // The page learns what it is doing from the server, not from the tap.
   setTimeout(async () => { await pollAsk(); goalSt.classList.remove("busy"); goalPerDraw(); }, 2500);
 }
+// Claude Code's goal (docs/goals.md): a condition it checks before it
+// stops, until a second model judges it met. It has no pause -- it is
+// active, then achieved or cleared -- so the button on an active one clears
+// it, on a second tap: that is what stops the work.
+function goalClaudeDraw(g) {
+  const active = !!g && g.status === "active";
+  const st = g ? (active ? "claudeactive" : "achieved") : "";
+  goalObj.textContent = g ? g.objective : "none set";
+  goalObj.classList.remove("lost");
+  goalObj.classList.toggle("none", !g);
+  goalObj.title = g ? "tap to read all of it" : "";
+  goalObj.dataset.full = g ? g.objective + (g.reason ? "\\n\\nits last check: " + g.reason : "") : "";
+  if (!goalFull.classList.contains("gone")) goalFull.textContent = goalObj.dataset.full;
+  if (!goalObj.dataset.full) goalFull.classList.add("gone");
+  goalBar.classList.toggle("nogoal", !g);
+  const set = document.getElementById("goalset");
+  set.dataset.mode = "";
+  set.textContent = g ? "change" : "set goal";
+  set.classList.remove("gone");
+  goalBar.classList.remove("gone");
+  if (goalSt.dataset.status === st && (goalArm || goalSt.classList.contains("busy"))) return;   // mid-tap: left as it is
+  goalSt.dataset.status = st;
+  goalSt.className = st ? "st-" + (active ? "active" : "complete") : "gone";
+  goalSt.textContent = active ? "active \\u2715" : g ? "achieved" : "";
+  goalSt.disabled = !active;
+  goalSt.title = active ? "stop working to this goal (/goal clear)" : "";
+}
+async function goalClaudeTap() {
+  if (!goalArm) {
+    goalSt.textContent = "clear it?";
+    goalSt.classList.add("arm");
+    goalArm = setTimeout(() => { goalArm = 0; goalSt.classList.remove("arm"); refreshGoal(); }, 5000);
+    return;
+  }
+  clearTimeout(goalArm); goalArm = 0;
+  goalSt.classList.remove("arm");
+  goalSt.classList.add("busy"); goalSt.disabled = true; goalSt.textContent = "clearing\\u2026";
+  let err = "";
+  try {
+    const j = await (await fetch("api/say?name=" + encodeURIComponent(NAME) + SAY_SIDE, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "/goal clear", images: [] }) })).json();
+    err = j.error || "";
+  } catch (e) { err = String(e); }
+  if (err) goalNote("not sent: " + err);
+  // What came of it is the record's to say, asked until it does.
+  for (let i = 0; i < 8; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    goalSt.classList.remove("busy");
+    await refreshGoal();
+    if (goalSt.dataset.status !== "claudeactive") break;
+    goalSt.classList.add("busy"); goalSt.disabled = true; goalSt.textContent = "clearing\\u2026";
+  }
+  goalSt.classList.remove("busy");
+  if (!err && goalSt.dataset.status === "claudeactive") goalNote("not cleared yet \\u2014 try again");
+  refreshGoal();
+}
 goalSt.onclick = async () => {
   if (goalSt.dataset.status === "persistent") { goalPerTap(); return; }
+  if (goalSt.dataset.status === "claudeactive") { goalClaudeTap(); return; }
   const from = goalSt.dataset.status || "";
   const act = goalAction(from);
   if (!act || goalPending) return;
@@ -13276,7 +14570,9 @@ goalSt.onclick = async () => {
 var GOAL_NOW = null;             // what the goal line last learned (refreshGoal)
 const GOAL_WORDS = /^\\/goal\\s+(?!(pause|resume|clear|edit)\\s*$)\\S/;
 function goalOffers() {
-  if (KIND !== "codex") return;
+  // Where there is a goal line: codex, and Claude Code once its page has
+  // learned that it is one.
+  if (KIND ? KIND !== "codex" : !(GOAL_NOW && GOAL_NOW.kind === "claude")) return;
   const textOf = (el) => {
     const c = el.cloneNode(true);
     c.querySelectorAll("button, .goaloffer").forEach((b) => b.remove());
@@ -13333,17 +14629,22 @@ async function goalTake(text, b, note) {
   }
   const err = await say(text);
   if (err) { done("not set: " + err, true); return; }
-  done("sent \\u2014 the goal line says whether codex set it");
+  done("sent \\u2014 the goal line says whether it was set");
   setTimeout(refreshGoal, 2500);
   setTimeout(refreshGoal, 8000);
   setTimeout(() => tick(), 1500);
 }
 async function refreshGoal() {
-  if (KIND !== "codex") return;
+  // codex, and Claude Code (whose page has no kind): each has a goal of its
+  // own. Another harness has none, and its page no goal line.
+  if (KIND && KIND !== "codex") return;
   try {
-    const j = await (await fetch("api/goal?name=" + encodeURIComponent(NAME), { cache: "no-store" })).json();
+    const j = await (await fetch("api/goal?name=" + encodeURIComponent(NAME)
+                                 + (FILE ? "&file=" + encodeURIComponent(FILE) : ""), { cache: "no-store" })).json();
+    if (!j.kind) return;                  // a plain terminal: no goal line at all
     GOAL_NOW = j;
     const g = j.goal;
+    if (j.kind === "claude") { goalClaudeDraw(g); return; }
     // Asked for and not set: said, and left up. codex took the words as a
     // message, and with nothing here the page looked as if no one had asked.
     const lost = !g && j.asked ? j.asked : null;
@@ -13772,7 +15073,7 @@ function pendingOf(r) {
   // A message the agent never took can be tapped away; it stays gone on
   // this device.
   p.el.addEventListener("click", () => {
-    if (!p.el.classList.contains("lost")) return;
+    if (!p.el.classList.contains("lost") && !p.el.classList.contains("typed")) return;
     const s = dismissedSet();
     s.add(Math.round(p.t));
     try { localStorage.setItem(DISMISSED, JSON.stringify([...s].slice(-200))); } catch (e) {}
@@ -14020,7 +15321,10 @@ async function pollAsk() {
   ASK_STATE = a.state || "";
   sayReady();                    // "Keep going" is not offered over a question, or over work
   if (typeof goalPerDraw === "function") goalPerDraw();     // nor a stop to a session that has stopped
+  // In a turn but only looking in on a job: said, so "working" for an hour
+  // with nothing appearing is not taken for a session that has hung.
   askState.textContent = waiting ? (a.text || "waiting for you")
+                                 : a.state === "working" && a.watching ? "working\\u2026 waiting on a job it started"
                                  : (ASK_WORDS[a.state] || "");
   // The other panel has the keyboard: say so before a message is written
   // for a thread that would not get it. The server refuses it either way.
@@ -15110,6 +16414,24 @@ def transcript_for(n, cmd):
     # conversation, or nothing until its first message -- never another
     # card's in the same folder, and never a codex one.
     is_claude = bool(_re.search(r"(^|&&|;|\|\|)\s*claude\b", cmd))
+    # A harness whose conversation roost cannot read yet has none to show:
+    # what follows would find it a codex rollout by folder, and a Grok card
+    # would open on the codex session's conversation next to it.
+    harness = ccmsg.harness_of_cmd(cmd)
+    if harness == "grok":
+        sid = grok_session_for(n, cmd)
+        return ("codex?file=grok:" + sid) if sid and grok_path(sid) else ""
+    if harness == "gemini":
+        ref = gemini_session_for(cmd, n)
+        return ("codex?file=gemini:" + ref) if ref else ""
+    if harness == "opencode":
+        sid = opencode_session_for(cmd)
+        return ("codex?file=opencode:" + sid) if sid else ""
+    if harness == "pi":
+        sid = pi_session_for(cmd)
+        return ("codex?file=pi:" + sid) if sid and pi_path(sid) else ""
+    if harness not in ("claude", "codex", ""):
+        return ""
     pin = _re.search(r"--(?:resume|session-id)\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", cmd)
     if is_claude and pin:
         return ("codex?file=claude:" + pin.group(1)) if claude_path(pin.group(1)) else ""
@@ -15787,8 +17109,12 @@ class Handler(BaseHTTPRequestHandler):
                 "__THREADS__", threads).replace(
                 "__NAME__", n).replace(
                 "__FILE__", _js(hist.split("file=")[1] if hist else "")).replace(
+                "__NOCONV__", "true" if (HARNESS_INFO.get(ccmsg.harness_of_cmd(cmd)) or {}).get("level", 4) < 2 else "false").replace(
+                # The page's codex-only parts (goals, side chats) are for
+                # "codex"; another harness is its own name, and has none.
                 "__KIND__", _js("codex" if _re2.search(r"\bcodex\b", cmd)
-                                and not _re2.search(r"\bclaude\b", cmd) else "")).replace(
+                                and not _re2.search(r"\bclaude\b", cmd)
+                                else ccmsg.harness_of_cmd(cmd) if ccmsg.harness_of_cmd(cmd) not in ("claude", "codex") else "")).replace(
                 # The transcript now has its own tab; a link to the
                 # standalone page would just be a second way in.
                 "__HIST__",
@@ -16173,6 +17499,9 @@ class Handler(BaseHTTPRequestHandler):
             t.update({"hours": hours, "recent": recent[::-1],
                       "open": {p: round(time.time() - w["start"]) for p, w in _WAITING.items()}})
             self._send(200, json.dumps(t))
+        elif self.path == "/api/harnesses":
+            # The agent programs there are: which are on, which installed.
+            self._send(200, json.dumps(harness_list()))
         elif self.path.startswith("/api/manage"):
             if "fresh=1" in self.path:
                 _VERS.clear()              # "check again": the version as it is now
@@ -16234,17 +17563,32 @@ class Handler(BaseHTTPRequestHandler):
                 return
             # asked: a "/goal <words>" sent since, that no goal came of.
             # persistent: codex's persistent mode, on or off (null: not said).
+            # kind: whose goal this is -- codex's or Claude Code's, which has
+            # one of its own -- or "" for a session that has no goal line.
             goal = asked = persistent = None
+            kind = ""
             try:
                 cmd = (Path.home() / ".dtach" / (n + ".cmd")).read_text()
-                ref = transcript_for(n, cmd)
-                p = _codex_path(ref.split("file=", 1)[1]) if "file=rollout-" in ref else None
-                if p is not None:
-                    goal, asked = goal_state(p)
-                    persistent = codex_persistent(p)
+                kind = ccmsg.harness_of_cmd(cmd)
+                kind = kind if kind in ("codex", "claude") else ""
+                ref = transcript_for(n, cmd) if kind else ""
+                # A Claude card's page knows its conversation, which a
+                # definition that only says --continue does not name.
+                own = (parse_qs(urlparse(self.path).query).get("file") or [""])[0]
+                if kind == "claude" and "file=claude:" not in ref and own.startswith("claude:"):
+                    ref = "codex?file=" + own
+                if kind == "codex" and "file=rollout-" in ref:
+                    p = _codex_path(ref.split("file=", 1)[1])
+                    if p is not None:
+                        goal, asked = goal_state(p)
+                        persistent = codex_persistent(p)
+                elif kind == "claude" and "file=claude:" in ref:
+                    p = _codex_path(ref.split("file=", 1)[1])
+                    if p is not None:
+                        goal = claude_goal(p)
             except OSError:
                 pass
-            self._send(200, json.dumps({"goal": goal, "asked": asked, "persistent": persistent}))
+            self._send(200, json.dumps({"goal": goal, "asked": asked, "persistent": persistent, "kind": kind}))
         elif self.path.startswith("/api/draft"):
             from urllib.parse import parse_qs, urlparse
             n = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
@@ -16383,6 +17727,13 @@ class Handler(BaseHTTPRequestHandler):
             name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
             ok, msg = end_session(name)
             self._send(200 if ok else 400, json.dumps({"result" if ok else "error": msg}))
+            return
+        if self.path.startswith("/api/harnesses"):
+            # A harness switched on or off for new sessions (the cog).
+            from urllib.parse import parse_qs, urlparse
+            q = parse_qs(urlparse(self.path).query)
+            ok, said = harness_set((q.get("name") or [""])[0], (q.get("on") or ["0"])[0] == "1")
+            self._send(200 if ok else 400, json.dumps({"result": said, "harnesses": harness_list()} if ok else {"error": said}))
             return
         if self.path.startswith("/api/manage/restart"):
             from urllib.parse import parse_qs, urlparse

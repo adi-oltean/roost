@@ -15,6 +15,11 @@ fail to write a line. What to make of those lines is roost's business, out
 here, where the policy can be read and changed without touching an agent's
 configuration.
 
+One exception to the empty mouth: as a session that roost started begins, it
+hands the agent a few lines on what roost is (docs/brief.md) -- because it is
+the hook every agent already runs at that moment, so the brief needs nothing
+added to anyone's configuration. That is context, not a decision.
+
     ./roost-watch --install     what to add, and where
     ./roost-watch --tail        the last events, as roost reads them
     ./roost-watch --test        feed it one of each event
@@ -94,6 +99,12 @@ def record(data):
                   or data.get("id") or "")[:64],
         "cmd": str(cmd)[:400],
     }
+    # A turn that ends with jobs of its own still running has not finished
+    # with them: how many, so the card can say it is waiting on one rather
+    # than working or idle.
+    bg = data.get("background_tasks")
+    if isinstance(bg, list) and bg:
+        rec["bg"] = len(bg)
     files = written(rec["tool"], ti, cmd, rec["cwd"])
     if files:
         rec["files"] = files
@@ -108,7 +119,10 @@ def record(data):
         rec["name"] = name
     # A permission question is the event worth having: it is the moment a
     # session stops, and the only moment its command is legible.
-    for k in ("permission_mode", "permissionMode", "reason", "message"):
+    # Gemini CLI's hooks say which file its session is, and its question
+    # comes as a Notification of a kind: both kept, so a Gemini card can be
+    # tied to its own conversation and shown as waiting.
+    for k in ("permission_mode", "permissionMode", "reason", "message", "notification_type", "transcript_path"):
         if data.get(k):
             rec[k] = str(data[k])[:200]
     return rec
@@ -120,6 +134,9 @@ def main(argv):
         return 0
     if "--tail" in argv:
         return tail()
+    if "--brief" in argv:           # what a session of this name would be told
+        print(brief(argv[argv.index("--brief") + 1] if len(argv) > argv.index("--brief") + 1 else ""))
+        return 0
     if "--test" in argv:
         return selftest()
 
@@ -130,14 +147,43 @@ def main(argv):
         data = {"event": "unparsed", "raw": raw[:200]}
     if not isinstance(data, dict):
         data = {"event": "unparsed"}
+    rec = record(data)
     try:
         rotate()
         LOG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with LOG.open("a") as fh:
-            fh.write(json.dumps(record(data)) + "\n")
+            fh.write(json.dumps(rec) + "\n")
     except OSError:
         pass                        # a sensor that fails is silent, not fatal
-    return 0                        # no stdout, ever: this decides nothing
+    # The one thing it ever says, and only as a session of roost's starts:
+    # what roost is, for the agent (docs/brief.md). It still decides nothing.
+    if rec["event"] == "SessionStart" and rec.get("name"):
+        text = brief(rec["name"])
+        if text:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "SessionStart", "additionalContext": text}}))
+    return 0
+
+
+def brief(name):
+    """What a session started by roost is told as it starts (docs/brief.md):
+    a few lines, since every session pays for them in every turn. "" for a
+    name that is no session's."""
+    try:
+        cmd = (Path(os.path.expanduser("~")) / ".dtach" / (name + ".cmd")).read_text()
+    except OSError:
+        return ""
+    lines = ["This session runs under roost, a web dashboard its owner uses from a phone or a browser. "
+             "Here it is @%s." % name,
+             "A file path in an answer becomes a link there: write it relative to the working folder, or in full."]
+    # The button is there for codex and for Claude Code: each has a goal its
+    # owner sets with /goal, and a goal line on its page.
+    import re
+    if re.search(r"(^|&&|;|\|\|)\s*(codex|claude)(?![\w.-])", cmd):
+        lines.append("When you propose a goal for this session, put it on a line of its own that begins "
+                     "`/goal ` followed by the goal's whole text: the web view shows a \"Set goal\" button "
+                     "beside it, and the owner sets it with one tap.")
+    return "\n".join(lines)
 
 
 def events(limit=40):
@@ -241,6 +287,22 @@ is the moment codex stops to ask:
   [[hooks.PreToolUse.hooks]]
   type = "command"
   command = "/path/to/roost/src/roost-watch"
+
+Grok Build runs the hooks in Claude Code's settings: nothing to add.
+
+Gemini CLI — ~/.gemini/settings.json. Its events have other names; these are
+the ones roost reads (a turn's start and end, a tool call, its question):
+
+  {
+    "hooks": {
+      "SessionStart": [{ "hooks": [{ "type": "command", "command": "/path/to/roost/src/roost-watch" }] }],
+      "BeforeAgent":  [{ "hooks": [{ "type": "command", "command": "/path/to/roost/src/roost-watch" }] }],
+      "AfterAgent":   [{ "hooks": [{ "type": "command", "command": "/path/to/roost/src/roost-watch" }] }],
+      "BeforeTool":   [{ "matcher": ".*", "hooks": [{ "type": "command", "command": "/path/to/roost/src/roost-watch" }] }],
+      "AfterTool":    [{ "matcher": ".*", "hooks": [{ "type": "command", "command": "/path/to/roost/src/roost-watch" }] }],
+      "Notification": [{ "hooks": [{ "type": "command", "command": "/path/to/roost/src/roost-watch" }] }]
+    }
+  }
 
 Then watch it fill:
 

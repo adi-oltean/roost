@@ -78,10 +78,58 @@ def tmux(*args):
     return r.returncode, r.stdout
 
 
-# What an agent looks like from outside. A message ends in Enter, so one that
-# lands in a plain shell is a command: only a session whose program is an
-# agent is ever a target, whatever its definition or name says.
-AGENT_COMMS = {"claude", "codex", "node"}
+# The agent programs roost drives -- "harnesses" (docs/harnesses.md). What a
+# message has to know about each is here, in the one table, and asked of it:
+# the program a session's definition starts, and what its process is called
+# once it is running. The server adds what a page needs to its own copy of
+# these names. In this order: a definition is the first one's whose program
+# it starts.
+#
+# A message ends in Enter, so one that lands in a plain shell is a command:
+# only a session whose process is one of these is ever a target, whatever
+# its definition or name says. A harness is not added here until that
+# process name has been seen on a real session of it.
+#
+# comm: what the agent's own process is called. node: a pattern for its
+# command line where the agent is a script node runs -- node alone is not an
+# agent. As seen on a throwaway session of each (tmp/rw/harnessprobe.sh):
+# Grok Build is a node wrapper around a process called grok; Gemini CLI is
+# node running a script called gemini.
+HARNESSES = {
+    "claude": {"program": "claude", "comm": ("claude",), "node": r"claude|anthropic"},
+    "codex": {"program": "codex", "comm": ("codex",), "node": r"codex"},
+    "grok": {"program": "grok", "comm": ("grok",), "node": r"(^|/)grok$"},
+    "gemini": {"program": "gemini", "comm": (), "node": r"(^|/)gemini$"},
+    # Pi names its own process: pi, with nothing of node left to see.
+    "pi": {"program": "pi", "comm": ("pi",), "node": r"(^|/)pi$"},
+    # GitHub Copilot CLI is node running a script called copilot, which
+    # starts a program of its own whose process has no name to go by.
+    "copilot": {"program": "copilot", "comm": (), "node": r"(^|/)copilot$"},
+    # OpenCode is a program of its own, called opencode.
+    "opencode": {"program": "opencode", "comm": ("opencode",), "node": r"(^|/)opencode$"},
+    # OpenCode 2 is another package that wants the same command name, so it
+    # is installed in a place of its own and reached as opencode2 -- which
+    # is then what its process is called.
+    "opencode2": {"program": "opencode2", "comm": ("opencode2",), "node": r"(^|/)opencode2$"},
+}
+
+
+def harness_of_cmd(cmd):
+    """Which harness a session's definition starts, or "": the first whose
+    program is a command of it -- at its start, or after `&&`, `;`, `||`."""
+    for name, h in HARNESSES.items():
+        # The whole word: pi is not pi-hole, opencode not opencode2.
+        if re.search(r"(^|&&|;|\|\|)\s*%s(?![\w.-])" % re.escape(h["program"]), cmd or ""):
+            return name
+    return ""
+
+
+def agent_comms():
+    return {c for h in HARNESSES.values() for c in h["comm"]}
+
+
+# What an agent looks like from outside: its own name, or node running one.
+AGENT_COMMS = agent_comms() | {"node"}
 
 
 def tmux_sessions():
@@ -136,10 +184,10 @@ def _proc(pid):
 
 def _is_agent(comm, argv):
     c = comm.lower()
-    if c in ("claude", "codex"):
+    if c in agent_comms():
         return True
     # node is only an agent when it is running one
-    return c == "node" and any(re.search(r"claude|codex|anthropic", a)
+    return c == "node" and any(re.search(h["node"], a) for h in HARNESSES.values() if h.get("node")
                                for a in argv[1:])
 
 
@@ -234,11 +282,8 @@ def dtach_sessions():
             cmd = ""
         if "tmux new-session" in cmd:
             continue                  # a terminal attached to a tmux session
-        if re.search(r"(^|&&|;|\|\|)\s*claude\b", cmd):
-            kind = "claude"
-        elif re.search(r"(^|&&|;|\|\|)\s*codex\b", cmd):
-            kind = "codex"
-        else:
+        kind = harness_of_cmd(cmd)
+        if not kind:
             continue                  # not an agent: a message would be a command
         table = table or _proc_table()        # every process, once for all of them
         if not _agent_under(DTACH / n, table):
@@ -339,7 +384,7 @@ def resolve(want):
     terminal called fw — and guessing which one a message was meant for is
     not a thing to be casual about, so it is refused."""
     kind = ""
-    if ":" in want and want.split(":", 1)[0] in ("claude", "codex"):
+    if ":" in want and want.split(":", 1)[0] in HARNESSES:
         kind, want = want.split(":", 1)
     hits = [t for t in targets()
             if (not kind or t[0] == kind)

@@ -90,5 +90,24 @@ with big.open("w") as fh:
                              "payload": {"type": "reasoning", "summary": "y" * 1500}}) + "\n")
 got = [t["text"] for t in m.user_turns(big, since)]
 check("a message 10 MB from the end of a big transcript is found", got, ["what's next"])
+
+# A long message is recorded whole: what was sent is settled by comparing all
+# of it. Cut at 4000 characters, a ten-thousand-character prompt that had
+# arrived was shown "not received, send it again".
+LONG = "start work on the plan. " + "the parameter limits must match the real deployment. " * 190 + "end."
+check("(the message is %d characters, the box allows %d)" % (len(LONG), m.SAY_MAX), 4000 < len(LONG) <= m.SAY_MAX, True)
+cl.write_text(json.dumps({"type": "user", "timestamp": "2026-10-04T12:06:00Z",
+    "message": {"role": "user", "content": LONG}}) + "\n")
+got = [t["text"] for t in m.user_turns(cl, since)]
+check("claude: a long message is recorded whole", (len(got), len(got[0]) if got else 0, got == [LONG]), (1, len(LONG), True))
+codex.write_text(json.dumps({"type": "response_item", "timestamp": "2026-10-04T12:06:00Z",
+    "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": LONG}]}}) + "\n")
+got = [t["text"] for t in m.user_turns(codex, since)]
+check("codex: and so is one there", (len(got), got == [LONG]), (1, True))
+whole = "x" * m.SAY_MAX
+cl.write_text(json.dumps({"type": "user", "timestamp": "2026-10-04T12:07:00Z",
+    "message": {"role": "user", "content": "/p/a.png /p/b.png " + whole}}) + "\n")
+check("the longest message the box sends, with its pictures' paths in front, still ends as it was sent",
+      m.user_turns(cl, since)[0]["text"].endswith(whole), True)
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

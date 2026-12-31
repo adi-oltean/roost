@@ -130,6 +130,41 @@ every session what was done or why it was left:
 **check again** re-reads the installed versions. The cog does not install
 updates; run `claude update` (or codex's own updater) first.
 
+### Other agent programs: harnesses
+
+Claude Code and codex are always offered. The cog's **Harnesses** section
+switches on others, each marked **beta**: Grok Build, Gemini CLI, Pi,
+Copilot CLI, OpenCode and OpenCode 2. One that is switched on *and*
+installed appears in the **+** picker and in a card's **fork**; a session
+of it is a card like any other, with its terminal and the message box.
+
+How much of roost works for each differs, and the section says so beside
+it:
+
+| harness | its conversation in the web view | working / idle on its card |
+|---|---|---|
+| Grok Build, OpenCode, Pi | yes | yes |
+| Gemini CLI | yes | once its hooks are added: `bash scripts/gemini-hooks.sh` shows what would change, `install` adds them, `remove` takes them out |
+| Copilot CLI, OpenCode 2 | not yet — use the terminal tab | not yet: the card is grey-blue, "running, state not known" |
+
+roost starts each program as you have set it up and never holds a key or
+a login. A program with nothing set up may pick an API key from the
+environment, which is billed per token; the note beside each harness says
+what is known.
+
+A harness started with options of its own — `codex --oss`, say — can be a
+separate choice. Add it to `harnesses` in `config.json`:
+
+```json
+"harnesses": ["grok", {"name": "codex-oss", "harness": "codex", "args": "--oss", "label": "codex (local)"}]
+```
+
+It is then offered beside its harness under its label. Options come only
+from that file, never from a page.
+
+The header shows which build of roost is running, as a number, before the
+buttons.
+
 ### Names
 
 Every session has an `@name` — the one on its card, beside a chip saying

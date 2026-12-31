@@ -89,6 +89,17 @@ for c in cards:
     page = href.split("name=", 1)[1] if "name=" in href else ""
     st, html = get("/" + href)
     m = re.search(r'(?:const|let) FILE = "([^"]*)"', html)
+    if re.search(r"(?:const|let) NOCONV = true", html):
+        # A harness whose conversation roost cannot read yet (docs/harnesses.md,
+        # below level 2): it must have none, not a codex session's from the
+        # same folder.
+        check("@%s (%s) shows no conversation that is not its own" % (page, c.get("harness")), st == 200 and m and not m.group(1), (st, m and m.group(1)))
+        continue
+    if c.get("harness", "codex") not in ("codex", "claude"):
+        # Another harness's card: its conversation is its own harness's file.
+        check("@%s (%s) shows a conversation of its own harness" % (page, c["harness"]),
+              st == 200 and m and m.group(1).startswith(c["harness"] + ":"), (st, m and m.group(1)))
+        continue
     check("@%s has a web view" % page, st == 200 and m and m.group(1), (st, m and m.group(1)))
     # ...and it loads, the request the page makes, rendered. Naming the
     # conversation passed for alphacc2 while every load of it was a 500: one

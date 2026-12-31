@@ -151,6 +151,28 @@ with open(g, "a") as fh:
     fh.write(newform("A NEW ONE, ignored"))
 check("and once the goal is made, nothing is left asked", m.goal_state(g), ({"objective": "A NEW ONE, ignored", "status": "active"}, None))
 
+# codex's own helper threads -- the reviewer that passes on a command, agents
+# a session spawns -- are rollouts in the same folder, and the newest one
+# while they work. They are never a session's conversation: the web view
+# filled with "APPROVAL REQUEST ... Planned action JSON".
+hd = Path(tempfile.mkdtemp())
+m.CODEX_DIR = hd
+m._CODEX_CWD.clear(); m._CODEX_HELPER.clear()
+meta = lambda **kw: json.dumps({"type": "session_meta", "payload": dict({"cwd": "/w/proj"}, **kw)}) + "\n"
+(hd / "rollout-main.jsonl").write_text(meta(source="vscode", thread_source="user"))
+(hd / "rollout-guardian.jsonl").write_text(meta(source={"subagent": {"other": "guardian"}}, thread_source="guardian_review"))
+(hd / "rollout-spawned.jsonl").write_text(meta(source={"subagent": {"other": "worker"}}))
+(hd / "rollout-side.jsonl").write_text(meta(source="vscode", thread_source="tui_side_chat"))
+old = time.time() - 300
+os.utime(hd / "rollout-main.jsonl", (old, old))        # the helpers were written since
+check("a folder's rollouts leave out codex's reviewer and the agents it spawns",
+      sorted(x["file"] for x in m.codex_files(40)), ["rollout-main.jsonl", "rollout-side.jsonl"])
+check("so the newest of the folder is the session's own thread, not the reviewer's",
+      max((x for x in m.codex_files(40) if x["file"] != "rollout-side.jsonl"), key=lambda x: x["mt"])["file"], "rollout-main.jsonl")
+check("asked for, they are listed", len(m.codex_files(40, helpers=True)), 4)
+check("and the limit counts what is listed, not what was passed over", len(m.codex_files(2)), 2)
+shutil.rmtree(hd)
+
 # codex 0.180's persistent mode -- what its "/goal" switches -- is the effort
 # of the thread's last settings record. Nothing else says it is on.
 sett = lambda effort: json.dumps({"type": "event_msg", "payload": {"type": "thread_settings_applied",
@@ -167,6 +189,40 @@ check("switched on in the terminal, megabytes of work ago: on", m.codex_persiste
 with open(g, "a") as fh:
     fh.write(sett("high"))
 check("and off again once the settings say so", m.codex_persistent(g), False)
+
+# Claude Code's own goal: a goal_status attachment in its transcript at each
+# change -- set, judged after a turn, cleared -- as recorded from a real session.
+from pathlib import Path
+cg = Path(tmp) / "claude.jsonl"
+gs = lambda **att: json.dumps({"type": "attachment", "timestamp": "2026-12-30T22:24:00Z", "attachment": dict({"type": "goal_status"}, **att)}) + "\n"
+talk = lambda t: json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": t}]}}) + "\n"
+cg.write_text(talk("hello"))
+check("Claude Code: a transcript with no goal has none", m.claude_goal(cg), None)
+with open(cg, "a") as fh:
+    fh.write(gs(met=False, sentinel=True, condition="Ship the PLANNER") + talk("on it"))
+check("a goal just set is active, with no verdict yet", m.claude_goal(cg),
+      {"objective": "Ship the PLANNER", "status": "active", "reason": "", "at": "2026-12-30T22:24:00Z"})
+with open(cg, "a") as fh:
+    fh.write(gs(met=False, condition="Ship the PLANNER", reason="tests still fail") + pad * 3000 + talk("working"))
+check("judged not yet met, megabytes of work ago: still active, with the reason", [m.claude_goal(cg)[k] for k in ("status", "reason")], ["active", "tests still fail"])
+with open(cg, "a") as fh:
+    # An agent that read about goals: the same words inside what it was shown, which is no record.
+    fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content":
+             '{"type": "attachment", "attachment": {"type": "goal_status", "met": true, "condition": "A QUOTED ONE"}}'}]}}) + "\n")
+check("the words inside something an agent read are not a record", m.claude_goal(cg)["objective"], "Ship the PLANNER")
+with open(cg, "a") as fh:
+    fh.write(gs(met=True, condition="Ship the PLANNER", reason="all tests pass"))
+check("judged met: achieved, with why", [m.claude_goal(cg)[k] for k in ("status", "reason")], ["achieved", "all tests pass"])
+with open(cg, "a") as fh:
+    fh.write(gs(met=False, sentinel=True, condition="A SECOND goal"))
+check("a new goal replaces it", [m.claude_goal(cg)[k] for k in ("objective", "status")], ["A SECOND goal", "active"])
+with open(cg, "a") as fh:
+    fh.write(gs(met=True, sentinel=True, condition="A SECOND goal") + talk("stopped"))
+check("cleared by its owner: no goal", m.claude_goal(cg), None)
+opened.clear()
+m.claude_goal(cg)
+check("a transcript that has not grown is not read again", len(opened), 0)
+check("a file that is not there has no goal", m.claude_goal(Path(tmp) / "nosuch.jsonl"), None)
 shutil.rmtree(tmp)
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

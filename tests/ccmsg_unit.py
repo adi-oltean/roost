@@ -33,6 +33,39 @@ def check(label, got, want=True):
     print("  %-5s %s%s" % ("ok" if good else "FAIL", label, "" if good else "  -- got %r want %r" % (got, want)))
 
 
+print("harnesses: what is an agent, and which one a definition starts")
+A = c._is_agent
+check("an agent's own process is one, by its name", [A("claude", ["claude"]), A("codex", ["codex"]), A("grok", ["/h/.grok/bin/grok"])], [True] * 3)
+check("node is one when it is running an agent's script",
+      [A("node", ["node", "/h/.local/bin/grok"]), A("node", ["/usr/bin/node", "--max-old-space-size=64", "/h/.local/bin/gemini"]),
+       A("node", ["node", "/h/x/node_modules/@anthropic-ai/claude-code/cli.js"])], [True] * 3)
+check("and not otherwise: node alone, another script, a name that only starts like one",
+      [A("node", ["node"]), A("node", ["node", "server.js"]), A("node", ["node", "/h/grokking.js"]),
+       A("node", ["node", "/h/gemini-proxy"]), A("node", ["node", "/h/bin/grok", "--x"])], [False, False, False, False, True])
+check("a shell is never one, whatever it was asked to run", [A("bash", ["bash", "-lc", "grok"]), A("sh", ["sh", "-c", "gemini"])], [False, False])
+check("a process that only has the name inside its own is not one", [A("grokd", ["grokd"]), A("mygemini", ["mygemini"])], [False, False])
+H = c.harness_of_cmd
+check("a definition is the harness whose program it starts",
+      [H("cd /x && claude --resume a"), H("export ROOST_NAME=n; cd /x && codex"), H("cd /x && grok"), H("cd /x && gemini -m y"),
+       H("cd /x && codex --oss")], ["claude", "codex", "grok", "gemini", "codex"])
+check("and none when it only mentions one, or starts something else",
+      [H("cd /x && echo grok"), H("cd /x && bash"), H("cd /grok && ls"), H("cd /x && grokking"), H("")], [""] * 5)
+check("a name may be given with any harness in front of it", sorted(c.HARNESSES),
+      ["claude", "codex", "copilot", "gemini", "grok", "opencode", "opencode2", "pi"])
+check("OpenCode's process is called opencode, and a definition that starts it is OpenCode's; OpenCode 2 is opencode2, and each is its own",
+      [A("opencode", ["opencode"]), A("opencode2", ["opencode2"]), A("opencode3", ["opencode3"]), A("node", ["node", "/h/opencode-helper.js"]),
+       H("cd /x && opencode"), H("cd /x && opencode2"), H("cd /x && opencode2 --model y"), H("cd /opencode && ls")],
+      [True, True, False, False, "opencode", "opencode2", "opencode2", ""])
+check("a program whose name only begins with a harness's is not that harness",
+      [H("cd /x && pi-hole status"), H("cd /x && codex.sh"), H("cd /x && codex --oss"), H("cd /x && grok2")], ["", "", "codex", ""])
+check("Copilot CLI is node running a script called copilot, and a definition that starts it",
+      [A("node", ["node", "/h/.local/bin/copilot"]), A("node", ["node", "/h/copilot-proxy.js"]), A("MainThread", ["/h/x/copilot-linux-x64/copilot"]),
+       H("cd /x && copilot"), H("cd /x && gh copilot"), H("cd /copilot && ls")], [True, False, False, "copilot", "", ""])
+check("Pi's process is called pi, and is one: as a definition starts it, and not what only begins or ends so",
+      [A("pi", ["pi"]), A("node", ["node", "/h/.local/bin/pi"]), A("pip", ["pip", "install"]), A("node", ["node", "/h/bin/pip"]),
+       A("node", ["node", "/h/api"]), H("cd /x && pi"), H("cd /x && pip install y"), H("cd /pi && ls"), H("cd /x && pi --model z")],
+      [True, True, False, False, False, "pi", "", "", "pi"])
+
 tmp = Path(tempfile.mkdtemp(prefix="roost-ccmsg-"))
 TARGETS = [("claude", "alpha2", "alpha-name", "dtach"), ("codex", "beta", "", "dtach"), ("claude", "old2", "", "tmux")]
 c.targets = lambda: TARGETS

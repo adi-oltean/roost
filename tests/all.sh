@@ -43,6 +43,7 @@ rest_lane() {
   t health-unit    python3 tests/health_unit.py
   t convcache-unit python3 tests/convcache_unit.py
   t rootof-unit    python3 tests/rootof_unit.py
+  t harness-unit   python3 tests/harness_unit.py
   t touch-full     bash tests/touch_wheel.sh
   t touch-normal   bash tests/touch_wheel.sh normal
   t touch-late     bash tests/touch_wheel.sh late

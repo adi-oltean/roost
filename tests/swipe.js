@@ -64,6 +64,9 @@ async function open(b, { seen = {}, rowcur = {}, store = {} } = {}) {
           + '<div class="md"><p>entry ' + i + " of " + name + ": the orbit decays because of drag, and we pick 500 km "
           + "for margin, which is a sentence long enough to wrap over a few lines on a phone.</p></div></details>";
       w.hits.push("answered:" + name);
+      // What the server puts in front of every answer for a large
+      // transcript, whichever part of it was asked for.
+      if (w.notice) html = '<div class="e out"><pre>Showing the end of a large transcript.</pre></div>' + html;
       return json(route, { html, total, from, more: from });
     }
     if (q.get("count")) { w.hits.push("count:" + name); return json(route, { total: 3 + rev }); }
@@ -160,6 +163,11 @@ async function open(b, { seen = {}, rowcur = {}, store = {} } = {}) {
   {
     const w = await open(b, { seen: { n22: 10 }, rowcur: { "/d": "n2" } });
     w.long = { n22: 400, demo: 400 };
+    // A large transcript, as most are on the live machine: its answers all
+    // begin with the same notice, so the longer one that follows a first
+    // screenful does not end with what is up. It was replaced whole for
+    // that -- a session that had said nothing, redrawn on every swipe to it.
+    w.notice = true;
     // Every time the conversation is put up anew, and where it is scrolled
     // to, from the page's first script on.
     await w.p.addInitScript(() => {
@@ -172,7 +180,15 @@ async function open(b, { seen = {}, rowcur = {}, store = {} } = {}) {
         new MutationObserver((ms) => {
           if (ms.some((m) => [...m.removedNodes].some((n) => n.nodeType === 1 && n.matches("details.e")))) window.__draws++;
         }).observe(h, { childList: true });
-        setInterval(() => { window.__tops.push(Math.round(h.scrollHeight - h.scrollTop - h.clientHeight)); }, 100);
+        // Where it is after each frame has been painted -- not on a timer,
+        // which can look between a change of size and the page's answer to
+        // it in the same frame, and report a place the conversation was
+        // never shown at (31px short, once in seven runs on a slow link).
+        const frame = () => requestAnimationFrame(() => {
+          setTimeout(() => { window.__tops.push(Math.round(h.scrollHeight - h.scrollTop - h.clientHeight)); }, 0);
+          frame();
+        });
+        frame();
       });
     });
     await w.p.goto(BASE + "/t?name=demo");
@@ -209,6 +225,8 @@ async function open(b, { seen = {}, rowcur = {}, store = {} } = {}) {
     check("and was never anywhere else on the way", st.worst, 0);
     check("what the kept copy showed is never taken down and redrawn", st.draws, 0);
     check("while the older part of the conversation has come in above it", st.n, 180);
+    check("under the one notice a large transcript carries", await w.p.evaluate(() =>
+      document.querySelectorAll("#hist > div.e.out").length + "/" + document.getElementById("hist").firstElementChild.className), "1/e out");
     // And it is a working page: scrolled by its reader it stays where put,
     // and what the session says next appears at the end without a redraw.
     await w.p.evaluate(() => { const h = document.getElementById("hist");
@@ -221,6 +239,54 @@ async function open(b, { seen = {}, rowcur = {}, store = {} } = {}) {
     check("what the session says next is added at the end",
           await w.until(() => document.getElementById("hist").textContent.includes("entry 400 of n22"), null, 9000));
     check("without redrawing what was there", await w.p.evaluate(() => window.__draws), 0);
+    check("no page errors" + (w.errs.length ? " -- " + w.errs.join(" | ") : ""), w.errs.length, 0);
+    await w.p.context().close();
+  }
+
+  // --- arriving at a session at work: it has moved on since its copy was
+  // kept, and what is still the same is not taken down. This is the case a
+  // person meets: the sessions swiped between are the ones working.
+  {
+    const w = await open(b, { seen: { n22: 10 }, rowcur: { "/d": "n2" } });
+    w.long = { n22: 400, demo: 400 };
+    await w.p.addInitScript(() => {
+      // The entries the page first shows, by what they say: each must
+      // still be the very same element later, or it was redrawn. Watched
+      // from before the page's own script, not from when the document has
+      // loaded: on a slow link the server has answered by then, and "first"
+      // was the conversation already brought up to date.
+      window.__first = null; window.__blank = 0;
+      new MutationObserver(() => {
+        const h = document.getElementById("hist");
+        if (!h) return;
+        const es = [...h.querySelectorAll(":scope > details.e")];
+        if (!es.length) { if (window.__first) window.__blank++; return; }
+        if (!window.__first) window.__first = es.map((e) => [e.textContent.slice(0, 40), e]);
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await w.p.goto(BASE + "/t?name=demo");
+    await w.until(() => !!sessionStorage.getItem("roost.snap.n22"));
+    await w.ready();
+    await w.p.waitForTimeout(T(1500));
+    w.rev.n22 = 4;                      // three entries on, while it was not being looked at
+    await w.down(-150);
+    await w.up();
+    await w.until(() => new URL(location).searchParams.get("name") === "n22", null, 4000);
+    check("(it opens on the copy kept, which ends three entries back)",
+          await w.until(() => !!window.__first && window.__first.length === 30 && /entry 399 of/.test(window.__first[29][0]), null, 4000));
+    check("the three it has said since arrive", await w.until(() => document.getElementById("hist").textContent.includes("entry 402 of n22")));
+    await w.p.waitForTimeout(T(3000));
+    const st = await w.p.evaluate(() => {
+      const h = document.getElementById("hist");
+      const same = window.__first.filter(([t, e]) => e.isConnected && e.parentNode === h).length;
+      const es = [...h.querySelectorAll(":scope > details.e")].map((e) => +(/entry (\d+) of/.exec(e.textContent) || [])[1]);
+      return { same, blank: window.__blank, inOrder: es.every((v, i) => !i || v === es[i - 1] + 1), last: es[es.length - 1],
+               off: Math.round(h.scrollHeight - h.scrollTop - h.clientHeight) };
+    });
+    console.log("  (a session that moved on: " + JSON.stringify(st) + ")");
+    check("and what was up and is still part of it is the same elements, not put up again", st.same >= 27);
+    check("the conversation was never taken down on the way", st.blank, 0);
+    check("it reads in order, to its newest entry, at its end", st.inOrder + "/" + st.last + "/" + st.off, "true/402/0");
     check("no page errors" + (w.errs.length ? " -- " + w.errs.join(" | ") : ""), w.errs.length, 0);
     await w.p.context().close();
   }

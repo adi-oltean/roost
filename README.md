@@ -2,7 +2,9 @@
 
 Remote control for the agent sessions running on a workstation — **Claude Code
 and codex alike** — from any device on your tailnet, in an ordinary browser.
-Nothing to install on the device, nothing on the internet.
+Nothing to install on the device, nothing on the internet. Grok Build, Gemini
+CLI, Pi, Copilot CLI and OpenCode can be switched on too (beta; see
+[`docs/using.md`](docs/using.md)).
 
 One page lists every session as a card. A card opens that session: its
 conversation, read from the agent's own log and rendered as markdown, with a

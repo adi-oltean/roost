@@ -40,6 +40,27 @@ rule; `docs/requirements.md` has the history behind each.
 "The task" is the words of the last `/goal …` message, when there is one;
 otherwise a line saying the mode is on.
 
+## Claude Code's goal
+
+Claude Code has a goal of its own (seen on 2.1.358): `/goal <condition>`
+makes it check the condition before it stops, turn after turn, until a
+second model judges it met. It is on the same line, by the same rules.
+
+| the record says | the line shows | the button |
+|---|---|---|
+| a goal, not yet met | `active ✕` + the condition | clear: sends `/goal clear`, after a second tap (rule 5) |
+| a goal judged met | `achieved` + the condition | none; **change** starts another |
+| a goal its owner cleared, or none | nothing but **set goal** | starts `/goal ` in the message box |
+
+There is no pause: Claude Code has none. A tap on the condition opens all
+of it and, under it, the reason its last check gave (rule 2).
+
+Where it comes from: the last `goal_status` attachment in the session's
+transcript -- `met: false, sentinel: true` when set, `met` and a `reason`
+after each turn's check, `met: true, sentinel: true` when cleared.
+`claude_goal()`. Only the record counts: the same words inside something
+the agent read are not one.
+
 ## A goal proposed in the conversation
 
 Asked to improve the goal, an agent answers with the text of a new one, as
@@ -50,13 +71,14 @@ sending it was the only way to take it up.
    agent's has a block of code, a piece of inline code or a paragraph that
    begins `/goal ` followed by words (not `pause`, `resume`, `clear`,
    `edit`), a **Set goal** button is shown beside it. Only in the agent's
-   answers -- never in what the person sent -- and only on a codex session,
-   which is where there is a goal line.
+   answers -- never in what the person sent -- and only where there is a
+   goal line: a codex session, or a Claude Code one.
 8. **One click sets it, by the same road as the goal line.** What is sent is
    exactly the text shown, all of it, and nothing the person did not see.
 
    | the record says | one click sends |
    |---|---|
+   | a Claude Code session | `/goal <words>`: it sets the goal, or replaces the one there is |
    | a goal exists, or this codex has no persistent mode | `/goal <words>` |
    | no goal; persistent mode on | `/goal <words>` -- the task it works at |
    | no goal; persistent mode off | bare `/goal` first, to turn the mode on; then, once the record says it is on, `/goal <words>`. If it does not come on within 15 s, nothing more is sent and that is said |
@@ -89,6 +111,7 @@ sending it was the only way to take it up.
 | set goal / pause / resume a goal | the text, pasted, then Enter | waiting on a question; another panel has the keyboard |
 | Set goal beside a proposed goal | `/goal <words>` as shown, pasted, then Enter -- after bare `/goal` where rule 8 says so | the same |
 | turn on persistent mode | `/goal`, pasted, then Enter | the same |
+| clear a Claude Code goal | `/goal clear`, pasted, then Enter | the same |
 | stop a persistent turn | Escape | the same; or the session is not working |
 | resume after a stop | `Keep going`, pasted, then Enter | the same |
 
@@ -102,13 +125,17 @@ sending it was the only way to take it up.
   is unavailable). Persistent mode and a task is what there is.
 - The newer goal record has no status: a goal the model finished or paused
   still shows as active.
-- Claude Code sessions have no goal line.
+- A Claude Code goal judged impossible has not been seen: what its record
+  holds is not known, and it shows as whatever `met` says.
+- A session of another harness has no goal line.
 
 ## Tests
 
 `tests/codexscan_unit.py` (the record: goals, persistent mode, a `/goal`
-that set nothing), `tests/hist_live.sh` (the line and its buttons, on a
-live page, desktop and phone width; the Set goal button beside a proposed
-goal, and what one click sends in each state), `tests/test.sh` (the stop
+that set nothing; Claude Code's goal set, judged, achieved, replaced and
+cleared), `tests/hist_live.sh` (the line and its buttons, on a live page,
+desktop and phone width; the Set goal button beside a proposed goal, and
+what one click sends in each state; a Claude Code card's goal line, its
+clear on a second tap, and its Set goal button), `tests/test.sh` (the stop
 route's refusals). A change to the goal line runs all three and adds its
 case.
