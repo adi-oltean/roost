@@ -11,6 +11,8 @@ conversation, read from the agent's own log and rendered as markdown, with a
 box to send it a message; and its real terminal. Paths in either open in a
 file viewer with a tree and the git state of each file.
 
+![The dashboard: a card for each session, coloured by what it is doing — working, waiting on a question, waiting on a job, stopped](docs/img/dashboard.png)
+
 ```
 browser → tailscale serve → src/server.py → ttyd → dtach → claude | codex
 ```
@@ -35,6 +37,38 @@ sudo tailscale serve --bg --https=8444 unix:$HOME/.roost/roost.sock
 
 Then open `https://<machine>.<tailnet>.ts.net:8444/` and press **+** to add a
 session. After a reboot, `scripts/restart.sh` brings everything back.
+
+## What it looks like
+
+A session's page: its conversation, read from the agent's own log, with the
+goal it is working to and a box to send it a message.
+
+![A session's web view: the conversation with a code block and a linked file path, the goal line, and the message box](docs/img/session-web.png)
+
+On a phone, which is where it is mostly used:
+
+<p>
+<img src="docs/img/dashboard-phone.png" width="300" alt="The dashboard on a phone: one card per session, with the other session of a folder as a pill beside it">
+<img src="docs/img/session-phone.png" width="300" alt="A session's web view on a phone">
+</p>
+
+A sweep across a session brings in the next one under the finger; a
+conversation scrolls as any page does:
+
+<p>
+<img src="docs/img/swipe-phone.gif" width="300" alt="Animation: a finger sweeps a session's conversation aside and the next session's comes in beside it, then opens">
+<img src="docs/img/scroll-phone.gif" width="300" alt="Animation: on a phone, a card is tapped for its actions, the session is opened and its conversation scrolled">
+</p>
+
+In a desktop browser, and the settings behind the cog — installed
+versions, and the other agent programs that can be switched on:
+
+![Animation: in a desktop browser, a card is opened, the conversation scrolled, and the cog opened](docs/img/scroll-desktop.gif)
+
+![The cog: the server's health, installed versions of Claude Code and codex, and the harnesses that can be switched on, each marked beta](docs/img/settings.png)
+
+Everything in these pictures is made up: they are taken from a throwaway
+instance with stand-in sessions ([`docs/screenshots.md`](docs/screenshots.md)).
 
 ## Layout
 

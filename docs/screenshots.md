@@ -1,0 +1,107 @@
+# Screenshots — the spec
+
+The README shows what roost looks like. Those pictures are published, so
+where they come from matters more than how they look. Changes to them, or
+to how they are made, are checked against this file.
+
+## Rules
+
+1. **Never from the machine roost runs on.** Every picture is taken from
+   the disposable instance the tests use: a throwaway server, a scratch
+   home, stand-in agent programs. No picture is ever taken of the live
+   dashboard, a live session's page or a live terminal -- not cropped, not
+   blurred, not "just this once".
+2. **Everything in a picture is made up, and written down here.** The
+   session names, folders, repositories, conversations and file contents
+   come from one fixture (`tests/readme_shots.sh`), and are the ones
+   listed below. A picture shows nothing that fixture did not put there.
+3. **Made by one command, the same every time.**
+   `bash tests/readme_shots.sh` writes the pictures into `docs/img/`,
+   replacing what is there. Sizes, device and theme are fixed in the
+   script, so a picture changes only when roost does.
+4. **Checked before they are committed.** The script ends by reading back
+   what each page showed as text and refusing if any of it is a session
+   name, a folder under the real `~/src`, the machine's or tailnet's name,
+   or a real home path. The publishing scan (names, hostnames) runs over
+   the tree as before; pictures are binary, so this check is what covers
+   them.
+5. **Few, and each earns its place.** A picture is in the README only if
+   it shows something a sentence does not. Five at most.
+6. **Small.** PNG, 1400 px wide for a desktop picture and a 412 px wide
+   phone at pixel ratio 2 (824 px) for a phone one, under 400 KB each.
+   They are in the repository, and every clone carries them.
+7. **Remade when the page they show changes.** A commit that changes how
+   the dashboard or a session page looks runs the command and commits the
+   result with it. A picture that no longer matches the page is a defect.
+
+## The fixture
+
+| what | made-up value |
+|---|---|
+| sessions (Claude Code) | `atlas`, `orbit`, `ledger` |
+| sessions (codex) | `atlas-cx`, `quill` |
+| a session of another harness | `orbit-gk` (Grok Build) |
+| their folders | `~/src/atlas`, `~/src/orbit`, `~/src/ledger`, `~/src/quill` |
+| states shown | one working, one idle, one waiting on a question, one waiting on a job, one stopped |
+| a conversation | a short exchange about a made-up function, with a table, a code block and a file path that links |
+| a goal | "Keep the test suite green until the release is cut" |
+| GitHub sources | the fake ones the tests already use (`acme`, `me`) |
+
+## The pictures
+
+| file | what it shows | size |
+|---|---|---|
+| `dashboard.png` | the dashboard on a desktop: cards in each state, one row with two sessions of a folder | 1400 wide |
+| `session-web.png` | a session's web view: the conversation, the goal line, the message box | 1400 wide |
+| `dashboard-phone.png` | the dashboard on a phone | 824 wide (412 at ratio 2) |
+| `session-phone.png` | a session's web view on a phone | 824 wide (412 at ratio 2) |
+| `settings.png` | the cog: versions, harnesses with their beta marks | 1400 wide |
+
+## The animations
+
+A still does not show that a sweep follows the finger or that a
+conversation scrolls. Three short animations do, made by the same command
+from the same fixture, under the same rules.
+
+| file | what it shows | size |
+|---|---|---|
+| `swipe-phone.gif` | a phone: a sweep across a session's web view brings the next session in under the finger, and it opens with its conversation there | 360 wide |
+| `scroll-phone.gif` | a phone: the dashboard, a tap on a card for its actions, the session opened and its conversation scrolled | 360 wide |
+| `scroll-desktop.gif` | a desktop browser: a card opened from the dashboard, the conversation scrolled, the cog opened | 900 wide |
+
+8. **Real input, recorded as it happens.** The finger and the wheel are
+   the browser's own touch and wheel events, sent a step at a time as a
+   person's would be, and each frame is a screenshot of the page between
+   steps. Nothing is drawn over the page except a dot where the finger
+   is, so a sweep can be seen.
+9. **Short and light.** At most 8 seconds, 10 frames a second, 256
+   colours, and 3 MB each. Only what changed between frames is stored.
+10. **No tool the repository does not carry.** There is no ffmpeg or
+    ImageMagick to rely on: the frames are PNGs the browser wrote, and
+    `tests/gif.py` turns them into a GIF with the standard library alone.
+
+No picture of the terminal tab: in a headless browser at a phone's pixel
+ratio the terminal draws at the wrong scale (seen while testing), and a
+desktop one shows a stand-in program, which says nothing about roost.
+
+## In the README
+
+One picture under the opening paragraphs (`dashboard.png`), and a
+"What it looks like" section after Quick start with the rest, the two
+phone pictures side by side, then the animations. Each has alt text saying
+what it shows.
+
+## Tests
+
+`tests/readme_shots.sh` is its own check (rule 4) and exits non-zero when
+a picture is missing, over its size or its length, or shows a name it
+should not. Each animation is read back by the browser, every frame of it,
+and its last frame compared with the page's last screenshot: an encoder
+that wrote something a browser cannot play, or plays wrongly, fails there.
+It is not in `tests/all.sh`: it writes into `docs/img/`.
+
+How the cards come by their states: the fixture's sessions are stand-ins
+that are not running, so the dashboard's listing is the server's own with
+each card's state filled in by the script, and the line above a session's
+message box likewise. The conversations, the goal and the pages are the
+server's, from the fixture's transcripts.
