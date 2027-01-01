@@ -1537,6 +1537,9 @@ def harness_set(name, on):
     return True, "on" if on else "off"
 
 
+_FORKING, _FORK_LOCK = set(), _thr.Lock()        # cards a fork is being made of, right now
+
+
 def fork_session(name, agent):
     """(new card name, error). Another session in the same folder as this
     one, beside it on its row: a Claude Code fork of beta is betacc (shown
@@ -2997,7 +3000,13 @@ def _warm_transcripts():
 # A codex approval prompt, as it ends: the footer codex draws under every
 # "may I run this?" question. Matched only in the last stretch of output, so
 # a prompt that was answered and drawn over no longer counts.
-_ASK_FOOTERS = ("press enter to confirm or esc to cancel",)
+# The line under a codex prompt that is waiting for a key. The second is its
+# menu of choices -- seen when its safety check stopped a turn and offered
+# rewrites of the request ("1. ... 4. Give feedback / enter select · esc
+# back"). Not known as a question, the card read as an ordinary session, and
+# every "Keep going" sent from the page was typed into the menu: its Enter
+# chose the first rewrite, that failed, and the menu came back.
+_ASK_FOOTERS = ("press enter to confirm or esc to cancel", "enter select \u00b7 esc back", "enter to select")
 
 
 def _replay_words(name, frames=60):
@@ -6169,11 +6178,21 @@ function cmtSay(text, bad, href) {
 async function cmtPeers() {
   peersAt = Date.now();
   try {
-    const j = await (await fetch("api/peers")).json();
+    const r = await fetch("api/peers", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
     peers = Array.isArray(j) ? j.map((x) => x && x.name).filter(Boolean) : [];
-  } catch (e) { peers = peers || []; }
+    peersErr = false;
+  } catch (e) {
+    // Said, and asked again (docs/async.md, rule 7): dropped, the list
+    // read "no session is running" while a dozen were.
+    peers = peers || [];
+    peersErr = true;
+    setTimeout(cmtPeers, 5000);
+  }
   cmtTargets();
 }
+let peersErr = false;
 function cmtTargets() {
   const s = SESSION || {}, def = s.default || "";
   const names = [];
@@ -6188,7 +6207,7 @@ function cmtTargets() {
     return o;
   };
   cmtTo.textContent = "";
-  opt(names.length ? "choose a session" : "no session is running", "").disabled = true;
+  opt(names.length ? "choose a session" : peersErr ? "could not load sessions \\u2014 retrying" : "no session is running", "").disabled = true;
   for (const n of names) opt("@" + n, n);
   cmtTo.value = want;
   cmtWhy.textContent = want && want === def && s.why ? "@" + def + " " + s.why : "";
@@ -10060,6 +10079,11 @@ PAGE = """<!doctype html>
                  -webkit-tap-highlight-color: transparent; }
   .acts button.open { background: #fff; color: #111; border-color: #fff; }
   .acts button.arm { background: #8a2f22; border-color: #c05a45; }
+  /* Work going on out of sight (docs/async.md): the one pulse. */
+  .acts button.busy { animation: actbusy 1s ease-in-out infinite alternate; }
+  @keyframes actbusy { from { opacity: 1; } to { opacity: .45; } }
+  .acts .still { font-size: .78rem; color: #cfcfd4; margin-left: .3rem; }
+  .acts .still.bad { color: #ffb4a6; }
   .acts button:disabled { opacity: .35; cursor: default; }
   .acts .q { font-size: .8rem; opacity: .85; }
   .acts .q.why { flex: 1 1 100%; }
@@ -10802,26 +10826,22 @@ function renameButton(s, bar) {
       const msg = document.getElementById("msg"), label = s.label || s.name;
       const to = inp.value.trim();
       if (!to || to === s.name.replace(/^term:/, "")) { restore(); return; }
-      go.textContent = "…";
-      try {
-        const r = await fetch("api/rename?name=" + encodeURIComponent(s.name)
-                              + "&to=" + encodeURIComponent(to) + (stopToo ? "&stop=1" : ""),
-                              { method: "POST" });
-        const j = await r.json();
-        msg.textContent = label + ": " + (j.error || j.result);
-        if (j.error) {
-          if (!stopToo && j.error.includes("stop it first")) {
-            stopToo = true;
-            go.classList.add("arm");
-            why.textContent = "it is running \\u2014 press Enter or tap again to stop it, rename it"
-              + (s.kind === "codex" ? "" : " and start it again");
-          } else why.textContent = j.error;
-          go.textContent = word();
-          inp.focus();
-          return;                                  // the name stays, to fix
-        }
-        if (j.name && s.dir) rowcurSet(s.dir, j.name);
-      } catch (err) { why.textContent = String(err); go.textContent = word(); return; }
+      if (go.classList.contains("busy")) return;       // Enter again while it is on its way
+      const j = await pressed(go, stopToo ? "stopping, renaming\\u2026" : "renaming\\u2026", [back, inp], why,
+        postJson("api/rename?name=" + encodeURIComponent(s.name) + "&to=" + encodeURIComponent(to) + (stopToo ? "&stop=1" : "")));
+      msg.textContent = label + ": " + (j.error || j.result);
+      if (j.error) {
+        if (!stopToo && j.error.includes("stop it first")) {
+          stopToo = true;
+          go.classList.add("arm");
+          why.textContent = "it is running \\u2014 press Enter or tap again to stop it, rename it"
+            + (s.kind === "codex" ? "" : " and start it again");
+        } else why.textContent = j.error;
+        go.textContent = word();
+        inp.focus();
+        return;                                  // the name stays, to fix
+      }
+      if (j.name && s.dir) rowcurSet(s.dir, j.name);
       OPEN_ACT = null;
       bar.classList.remove("arm");
       refresh();
@@ -10859,18 +10879,75 @@ function endButton(s) {
     }
     clearTimeout(disarm); reset();
     const msg = document.getElementById("msg"), label = s.label || s.name;
-    b.textContent = "…";
     msg.textContent = label + ": ending…";
-    try {
-      const r = await fetch("api/end?name=" + encodeURIComponent(s.name), { method: "POST" });
-      const j = await r.json();
-      msg.textContent = label + ": " + (j.result || j.error);
-      if (!j.error) OPEN_ACT = null;
-    } catch (err) { msg.textContent = label + ": " + err; }
+    const j = await pressed(b, "ending\\u2026", actPeers(b), actNote(b), postJson("api/end?name=" + encodeURIComponent(s.name)));
+    msg.textContent = label + ": " + (j.result || j.error);
+    if (j.error) { actSaid(b, "not ended: " + j.error, true); setTimeout(refresh, 10000); return; }
+    OPEN_ACT = null;
     refresh();
   };
   return b;
 }
+
+// A button that asks the server for something (docs/async.md, rules 1 to
+// 5): pressed, it says what it is doing and pulses, and it and whatever
+// beside it would start the same thing are held; past three seconds the
+// wait is counted beside it, past fifteen it says roost is not answering,
+// and at sixty it gives up and says so. The answer -- or {error} -- is
+// returned with the controls given back.
+async function pressed(btn, doing, peers, note, ask) {
+  const was = btn.textContent, all = [btn, ...peers], held = all.map((x) => x.disabled);
+  // Its bar is not redrawn from under it by the timed refresh meanwhile.
+  const bar = btn.closest(".acts"), armed = !!bar && bar.classList.contains("arm");
+  if (bar) bar.classList.add("arm");
+  btn.textContent = doing;
+  btn.classList.add("busy");
+  all.forEach((x) => { x.disabled = true; });
+  note.classList.remove("bad");
+  const t0 = Date.now();
+  const tick = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    note.textContent = s >= 15 ? "roost is not answering \\u2014 still trying, " + s + " s"
+                     : s >= 3 ? "still working\\u2026 " + s + " s" : "";
+  }, 500);
+  const ctl = new AbortController();
+  const give = setTimeout(() => ctl.abort(), 60000);
+  let out;
+  try { out = await ask(ctl.signal); }
+  catch (e) { out = { error: ctl.signal.aborted ? "roost did not answer in 60 s \\u2014 given up" : String(e) }; }
+  clearInterval(tick); clearTimeout(give);
+  btn.classList.remove("busy");
+  btn.textContent = was;
+  all.forEach((x, i) => { x.disabled = held[i]; });        // as each was: one that was off stays off
+  if (bar && !armed) bar.classList.remove("arm");
+  note.textContent = "";
+  return out || { error: "no answer" };
+}
+// For a button among a card's actions: the others in its bar, and a place
+// beside them for what is said of the wait and of what came of it.
+const actPeers = (btn) => [...((btn.closest(".acts") || btn.parentElement || document).querySelectorAll("button"))].filter((x) => x !== btn);
+function actNote(btn) {
+  const bar = btn.closest(".acts");
+  let n = bar && bar.querySelector(":scope > .still");
+  if (bar && !n) { n = document.createElement("span"); n.className = "still"; bar.appendChild(n); }
+  return n || document.createElement("span");
+}
+// What came of it, beside the control: ten seconds, or until the bar is drawn again.
+function actSaid(btn, text, bad) {
+  const n = actNote(btn);
+  n.textContent = text;
+  n.classList.toggle("bad", !!bad);
+  // A failure keeps its bar from being drawn again while it is said: the
+  // timed refresh otherwise took the words away within seconds of their
+  // appearing, on a slow link before they could be read at all.
+  const bar = btn.closest(".acts"), hold = !!bad && !!bar && !bar.classList.contains("arm");
+  if (hold) bar.classList.add("arm");
+  setTimeout(() => {
+    if (n.textContent === text) n.textContent = "";
+    if (hold) bar.classList.remove("arm");
+  }, 10000);
+}
+const postJson = (url) => async (signal) => (await fetch(url, { method: "POST", signal })).json();
 
 // Another session in the same folder, which joins this row: Claude Code or
 // codex, asked in place of the buttons. Marked busy while it asks, so the
@@ -10891,26 +10968,35 @@ function forkButton(s, bar) {
       c.onclick = async (ev) => {
         ev.stopPropagation();
         const msg = document.getElementById("msg"), label = s.label || s.name;
-        c.textContent = "…";
-        try {
-          const r = await fetch("api/fork?name=" + encodeURIComponent(s.name)
-                                + "&agent=" + agent, { method: "POST" });
-          const j = await r.json();
-          msg.textContent = label + ": " + (j.error ? j.error : "forked as @" + j.name.replace(/^term:/, "") + ", " + j.result);
-          // The row shows the new one, which is what was just asked for.
-          if (j.name && s.dir) rowcurSet(s.dir, j.name);
-        } catch (err) { msg.textContent = label + ": " + err; }
-        OPEN_ACT = null;
-        bar.classList.remove("arm");
-        refresh();
-        setTimeout(refresh, 2500);
+        // docs/async.md, rules 1 to 5. It said "…" and sat there with the
+        // other agent's button live, so that was pressed too, and two forks
+        // appeared later.
+        const j = await pressed(c, "forking\\u2026", [...bar.querySelectorAll("button")].filter((x) => x !== c), note,
+          async (signal) => (await fetch("api/fork?name=" + encodeURIComponent(s.name) + "&agent=" + agent,
+                                         { method: "POST", signal })).json());
+        const said = j.error ? "not forked: " + j.error : "forked as @" + j.name.replace(/^term:/, "") + ", " + j.result;
+        msg.textContent = label + ": " + said;
+        note.textContent = said;
+        note.classList.toggle("bad", !!j.error);
+        // A failure gives the buttons back, with why beside them.
+        if (j.error) { setTimeout(() => { if (note.textContent === said) note.textContent = ""; }, 10000); return; }
+        // The row shows the new one, which is what was just asked for.
+        if (j.name && s.dir) rowcurSet(s.dir, j.name);
+        bar.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+        setTimeout(() => { OPEN_ACT = null; bar.classList.remove("arm"); refresh(); }, 1500);
+        // Once more, for the state of a session only just started -- and
+        // soon: a redraw four seconds on fell under a finger already
+        // sweeping the row, and the sweep was lost.
+        setTimeout(refresh, 2600);
       };
       return c;
     };
     const back = document.createElement("button");
     back.type = "button"; back.textContent = "‹"; back.title = "back";
     back.onclick = (ev) => { ev.stopPropagation(); bar.classList.remove("arm"); bar.textContent = ""; bar.append(...keep); };
-    bar.append(back, say, ...HARNESSES.map((h) => mk(h.name, h.label)));
+    const note = document.createElement("span");
+    note.className = "still";
+    bar.append(back, say, ...HARNESSES.map((h) => mk(h.name, h.label)), note);
   };
   return b;
 }
@@ -10938,28 +11024,19 @@ function startButton(s, card) {
     const label = s.label || s.name;
     if (armed) {
       clearTimeout(disarm); reset();
-      b.textContent = "…"; card.classList.add("busy");
+      card.classList.add("busy");
       msg.textContent = label + ": restarting…";
-      try {
-        const r = await fetch("api/restart?name=" + encodeURIComponent(s.name),
-                              { method: "POST" });
-        const j = await r.json();
-        msg.textContent = label + ": " + (j.result || j.error);
-      } catch (err) { msg.textContent = label + ": " + err; }
-      b.textContent = "start";
-      setTimeout(refresh, 2500);
+      const j = await pressed(b, "restarting\\u2026", actPeers(b), actNote(b), postJson("api/restart?name=" + encodeURIComponent(s.name)));
+      msg.textContent = label + ": " + (j.result || j.error);
+      actSaid(b, j.error ? "not restarted: " + j.error : j.result, !!j.error);
+      setTimeout(refresh, j.error ? 10000 : 2500);
       return;
     }
     const before = s.state + "/" + s.cc + "/" + s.rc;
-    b.textContent = "…";
-    msg.textContent = label + ": …";
-    try {
-      const r = await fetch("api/press?name=" + encodeURIComponent(s.name),
-                            { method: "POST" });
-      const j = await r.json();
-      msg.textContent = label + ": " + (j.result || j.error);
-    } catch (err) { msg.textContent = label + ": " + err; }
-    b.textContent = "start";
+    msg.textContent = label + ": starting…";
+    const j = await pressed(b, "starting\\u2026", actPeers(b), actNote(b), postJson("api/press?name=" + encodeURIComponent(s.name)));
+    msg.textContent = label + ": " + (j.result || j.error);
+    actSaid(b, j.error ? "not started: " + j.error : j.result, !!j.error);
     // Nothing moved since the last press: offer the bigger hammer.
     if (lastState && lastState === before) {
       armed = true;
@@ -11020,15 +11097,11 @@ function stopButton(s) {
     clearTimeout(disarm); reset();
     const msg = document.getElementById("msg");
     const label = s.label || s.name;
-    b.textContent = "…";
     msg.textContent = label + ": stopping…";
-    try {
-      const r = await fetch("api/stop?name=" + encodeURIComponent(s.name), { method: "POST" });
-      const j = await r.json();
-      msg.textContent = label + ": " + (j.result || j.error);
-    } catch (err) { msg.textContent = label + ": " + err; }
-    b.textContent = "stop";
-    setTimeout(refresh, 1200);
+    const j = await pressed(b, "stopping\\u2026", actPeers(b), actNote(b), postJson("api/stop?name=" + encodeURIComponent(s.name)));
+    msg.textContent = label + ": " + (j.result || j.error);
+    actSaid(b, j.error ? "not stopped: " + j.error : j.result, !!j.error);
+    setTimeout(refresh, j.error ? 10000 : 1200);
   };
   return b;
 }
@@ -14629,6 +14702,24 @@ async function goalTake(text, b, note) {
   }
   const err = await say(text);
   if (err) { done("not set: " + err, true); return; }
+  // Claude Code records a goal the moment it takes one, so the button can
+  // say what came of it: it stays "setting…", pulsing, until the session's
+  // own record has this goal, and says so -- or that it has not, after a
+  // quarter of a minute. Sent in a blink, it went straight back to "Set
+  // goal" and the press looked like one that had done nothing.
+  if (st.kind === "claude") {
+    const want = text.replace(/^\\/goal\\s+/, "").trim();
+    let got = false;
+    for (let i = 0; i < 10 && !got; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      await refreshGoal();
+      const g = GOAL_NOW && GOAL_NOW.goal;
+      got = !!g && g.objective.trim() === want;
+    }
+    done(got ? "set \\u2014 it is the goal now" : "sent, but not recorded as the goal yet \\u2014 see the goal line", !got);
+    setTimeout(() => tick(), 500);
+    return;
+  }
   done("sent \\u2014 the goal line says whether it was set");
   setTimeout(refreshGoal, 2500);
   setTimeout(refreshGoal, 8000);
@@ -16065,18 +16156,39 @@ function rowHeight(v) {
 // choosing — this is the one place a destination is named, and no bot sees
 // it.
 const toSlot = document.getElementById("toslot");
-(async () => {
+// The list fills in after the page is drawn (docs/async.md, rules 6 to 8).
+// It was asked for once: while the server was slow the list was empty with
+// nothing to say why, and if the request failed the error was dropped and
+// it stayed empty for good. Until it has them it says so, in a line that
+// cannot be chosen, and it is asked again -- after 2 s, 5 s, then every 15.
+const peersWait = document.createElement("option");
+peersWait.disabled = true;
+peersWait.textContent = "loading sessions\\u2026";
+toSlot.appendChild(peersWait);
+let peersTries = 0;
+async function loadPeers() {
   try {
-    const r = await fetch("api/peers");
-    for (const p of await r.json()) {
+    const r = await fetch("api/peers", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const list = await r.json();
+    if (!Array.isArray(list)) throw new Error("not a list");
+    toSlot.querySelectorAll("option[data-peer]").forEach((o) => o.remove());
+    peersWait.remove();
+    for (const p of list) {
       if (p.name === NAME) continue;
       const o = document.createElement("option");
       o.value = p.name;
+      o.dataset.peer = "1";
       o.textContent = "↪ @" + p.name + (p.kind === "codex" ? " (codex)" : "");
       toSlot.appendChild(o);
     }
-  } catch (e) { /* the rest of the page does not depend on this */ }
-})();
+  } catch (e) {
+    peersWait.textContent = "could not load sessions \\u2014 retrying";
+    if (!peersWait.isConnected) toSlot.appendChild(peersWait);
+    setTimeout(loadPeers, [2000, 5000][peersTries++] || 15000);
+  }
+}
+loadPeers();
 // Forward this session's last answer, and say what happened. Choosing a
 // target is the decision to send, so it sends: it used to only capture the
 // answer as a chip at the top, waiting for a second tap nobody knew to make,
@@ -16450,6 +16562,19 @@ def transcript_for(n, cmd):
                 if sid in f["file"]:
                     hist = "codex?file=" + f["file"]
                     break
+    if is_claude and not hist:
+        # A Claude card says which conversation it is in, in its own record.
+        # One defined long ago -- "claude --continue", no name in its
+        # environment for a hook to report under -- had nothing else to go
+        # by but its folder, and a session that has since worked somewhere
+        # under it, or whose conversation is no longer among the newest, was
+        # not found there: two cards on the live machine had no web view.
+        card = n[:-len(SUFFIX)] if SUFFIX and n.endswith(SUFFIX) else n
+        if card in FOLDERS:
+            for info in claude_infos(card, FOLDERS[card])[:1]:
+                own = str(info.get("sessionId") or "")
+                if own and claude_path(own):
+                    hist = "codex?file=claude:" + own
     if m and not hist:
         uid = m.group(1)
         for f in files:
@@ -17786,15 +17911,28 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs, urlparse
             q = parse_qs(urlparse(self.path).query)
             agent = (q.get("agent") or ["claude"])[0]
-            name, err = fork_session((q.get("name") or [""])[0], agent)
-            if err:
-                self._send(400, json.dumps({"error": err}))
-                return
-            # Started at once, as a new card from the picker is.
-            result = (("codex started" if start_terminal(name[len("term:"):])
-                       else "could not start codex")
-                      if name.startswith("term:") else press(name))
-            self._send(200, json.dumps({"result": result, "name": name}))
+            of = (q.get("name") or [""])[0]
+            # One fork of a card at a time (docs/async.md, rule 2): a second
+            # press while the first was still being made, on the other
+            # agent's button, made two.
+            with _FORK_LOCK:
+                if of in _FORKING:
+                    self._send(409, json.dumps({"error": "a fork of this session is already being made"}))
+                    return
+                _FORKING.add(of)
+            try:
+                name, err = fork_session(of, agent)
+                if err:
+                    self._send(400, json.dumps({"error": err}))
+                    return
+                # Started at once, as a new card from the picker is.
+                result = (("codex started" if start_terminal(name[len("term:"):])
+                           else "could not start codex")
+                          if name.startswith("term:") else press(name))
+                self._send(200, json.dumps({"result": result, "name": name}))
+            finally:
+                with _FORK_LOCK:
+                    _FORKING.discard(of)
             return
         if self.path.startswith("/api/restart"):
             from urllib.parse import parse_qs, urlparse

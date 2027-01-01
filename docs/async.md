@@ -97,15 +97,33 @@ Fetched by the page -- rules 6 to 8:
 
 ## Where it stands
 
-Known not to keep to it, from what was seen on 2026-12-26:
+Kept to:
 
-- **fork**: breaks 1 (says "…"), 2 (the other agent's button stays live, and
-  the server takes a second fork), 3, 4 (the result goes to the top line).
-- **the forward list**: a bug, not a missing reaction. It is asked for once,
-  when the page loads; while that waits the list is empty (6), and if it
-  fails the error is caught and dropped, so the list stays empty for good
-  (7). To be fixed as such: "loading…", then the sessions, asked again
-  until it has them.
+- **fork** (rules 1 to 5): pressed, it says "forking…", is held and
+  pulses, with every other button of its bar held; the wait is counted
+  beside it past three seconds; the server refuses a second fork of the
+  same card while one is being made; a failure is said beside the buttons
+  and gives them back. What came of it is said there and on the top line,
+  and the row then redraws to show the new session, which is the result.
+  It goes through `pressed()`, the dashboard's helper for rules 1 to 5:
+  the next control brought to them uses it.
+- **start, restart, stop, end, rename** (rules 1 to 5), through the same
+  helper: each says what it is doing ("stopping…", "renaming…") and
+  pulses, the other buttons of its bar are held and come back as they
+  were -- one that was off stays off -- the wait is counted beside it, and
+  what came of it is said there as well as on the top line. A failure
+  stays beside the buttons for ten seconds before the cards are drawn
+  again. The server does not yet refuse a second request of these for the
+  same card (rule 2's second half): the page holding the buttons is what
+  there is.
+- **the forward list** (rules 6 to 8): "loading sessions…" as a line that
+  cannot be chosen until it has them, "could not load sessions —
+  retrying" when it fails, and asked again after 2 s, 5 s, then every
+  15 s. The file view's list of sessions says the same on a failure,
+  where it read "no session is running".
+
+Known not to keep to it:
+
 - **rule 9**: there is no such marker. The session page says "disconnected"
   in its item count when the conversation poll fails, and nothing else does.
 

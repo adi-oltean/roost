@@ -87,7 +87,11 @@ sending it was the only way to take it up.
    it says "setting…", pulses and cannot be pressed again; what came of it
    is said beside it -- sent, or the server's refusal in its words (waiting
    on a question, another panel has the keyboard) -- and whether a goal
-   came of it is for the goal line to say, as for any `/goal`.
+   came of it is for the goal line to say, as for any `/goal`. On a Claude
+   Code session, which records a goal the moment it takes one, the button
+   stays "setting…" and pulsing until the session's record has that goal,
+   and then says "set"; after a quarter of a minute without it, that it
+   was sent and is not the goal yet.
 10. **It is not a second tap.** Setting a goal starts work, it does not stop
     any; rule 5 is for what stops work.
 

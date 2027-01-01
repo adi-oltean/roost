@@ -60,6 +60,21 @@ conversation scrolls as any page does:
 <img src="docs/img/scroll-phone.gif" width="300" alt="Animation: on a phone, a card is tapped for its actions, the session is opened and its conversation scrolled">
 </p>
 
+A path in an answer is a link. It opens the file in the viewer, with the
+tree of its folder beside it:
+
+![Animation: a file path in an agent's answer is clicked; the file opens in the viewer with the tree of its folder, and another file is picked from the tree](docs/img/files-desktop.gif)
+
+Select a passage of a conversation and say what you want done with it —
+ask about it, have it explained, expanded or fixed. Notes pile up and go
+to the agent together, as one message:
+
+![Animation: a passage of a conversation is selected and Expand chosen, another is selected and a question typed, and both notes are sent as one message](docs/img/notes-conversation.gif)
+
+The same on a file, sent to the session that works in its folder:
+
+![Animation: in the file viewer a passage is selected and a note asks to explain it, another is marked to fix, and both are sent to a session](docs/img/notes-file.gif)
+
 In a desktop browser, and the settings behind the cog — installed
 versions, and the other agent programs that can be switched on:
 

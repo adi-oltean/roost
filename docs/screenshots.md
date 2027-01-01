@@ -43,7 +43,8 @@ to how they are made, are checked against this file.
 | a session of another harness | `orbit-gk` (Grok Build) |
 | their folders | `~/src/atlas`, `~/src/orbit`, `~/src/ledger`, `~/src/quill` |
 | states shown | one working, one idle, one waiting on a question, one waiting on a job, one stopped |
-| a conversation | a short exchange about a made-up function, with a table, a code block and a file path that links |
+| a conversation | a short exchange about a made-up function, with a table, a code block and file paths that link |
+| files in `~/src/atlas` | `docs/design.md`, `docs/queue.md`, `client/upload.py`, `tests/test_retry.py`, a few lines each |
 | a goal | "Keep the test suite green until the release is cut" |
 | GitHub sources | the fake ones the tests already use (`acme`, `me`) |
 
@@ -59,22 +60,27 @@ to how they are made, are checked against this file.
 
 ## The animations
 
-A still does not show that a sweep follows the finger or that a
-conversation scrolls. Three short animations do, made by the same command
-from the same fixture, under the same rules.
+A still does not show that a sweep follows the finger, that a path is a
+link, or what selecting a passage offers. Six short animations do, made by
+the same command from the same fixture, under the same rules.
 
 | file | what it shows | size |
 |---|---|---|
 | `swipe-phone.gif` | a phone: a sweep across a session's web view brings the next session in under the finger, and it opens with its conversation there | 360 wide |
 | `scroll-phone.gif` | a phone: the dashboard, a tap on a card for its actions, the session opened and its conversation scrolled | 360 wide |
 | `scroll-desktop.gif` | a desktop browser: a card opened from the dashboard, the conversation scrolled, the cog opened | 900 wide |
+| `files-desktop.gif` | a path in an answer is a link: clicked, the file opens in the viewer in a window of its own, with the tree of its folder, and another file is picked from the tree | 900 wide |
+| `notes-conversation.gif` | notes on a conversation: a passage is selected and **Expand** chosen, another selected and a question asked of it, and both go to the agent as one message | 900 wide |
+| `notes-file.gif` | the same on a file: a passage selected and explained, another marked to fix, sent to the session that works in the folder | 900 wide |
 
-8. **Real input, recorded as it happens.** The finger and the wheel are
-   the browser's own touch and wheel events, sent a step at a time as a
-   person's would be, and each frame is a screenshot of the page between
-   steps. Nothing is drawn over the page except a dot where the finger
-   is, so a sweep can be seen.
-9. **Short and light.** At most 8 seconds, 10 frames a second, 256
+8. **Real input, recorded as it happens.** The finger, the wheel, the
+   mouse and the keyboard are the browser's own events, sent a step at a
+   time as a person's would be -- text is selected by pressing at its
+   start and dragging to its end, and typed a few letters at a time -- and
+   each frame is a screenshot of the page between steps. Nothing is drawn
+   over the page except a dot where the finger or the pointer is, which a
+   screenshot does not otherwise show.
+9. **Short and light.** At most 12 seconds, 10 frames a second, 256
    colours, and 3 MB each. Only what changed between frames is stored.
 10. **No tool the repository does not carry.** There is no ffmpeg or
     ImageMagick to rely on: the frames are PNGs the browser wrote, and
@@ -103,5 +109,8 @@ It is not in `tests/all.sh`: it writes into `docs/img/`.
 How the cards come by their states: the fixture's sessions are stand-ins
 that are not running, so the dashboard's listing is the server's own with
 each card's state filled in by the script, and the line above a session's
-message box likewise. The conversations, the goal and the pages are the
-server's, from the fixture's transcripts.
+message box likewise. For the same reason the list of sessions a note can
+go to, the session a file's notes are offered to, and the answer to a
+send are the script's. The conversations, the goal, the files, the links
+and the pages are the server's, from the fixture's transcripts and
+folders.

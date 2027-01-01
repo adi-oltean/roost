@@ -259,6 +259,36 @@ const check = (label, got, want) => {
     await p.click(stopSel);
     await p.waitForTimeout(T(500));
     check("the second tap stops that card", stops.join(","), live);
+    // The same press with the server slow, then failing (docs/async.md,
+    // rules 1 to 5), as every button of a card's bar now is: it says what
+    // it is doing and pulses, the others are held, and a failure is said
+    // beside it and gives the buttons back as they were.
+    await p.unroute("**/api/stop?**");
+    let letGo;
+    const gate = new Promise((r) => { letGo = r; });
+    await p.route("**/api/stop?**", async (route) => {
+      await gate;
+      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "the session would not stop" }) });
+    });
+    await p.click("#hdr", { position: { x: 5, y: 5 } });
+    await p.click(cardSel(live) + " .name");
+    await p.waitForTimeout(T(300));
+    const bar = () => p.evaluate((sel) => {
+      const b = document.querySelector(sel), acts = b.closest(".acts");
+      return b.textContent.trim() + "/" + b.disabled + "/" + b.classList.contains("busy") + " others held:"
+        + [...acts.querySelectorAll("button")].filter((x) => x !== b).every((x) => x.disabled)
+        + " note:" + ((acts.querySelector(".still") || {}).textContent || "");
+    }, stopSel);
+    const wasOff = await p.evaluate((sel) => [...document.querySelector(sel).closest(".acts").querySelectorAll("button")].map((x) => x.disabled).join(), stopSel);
+    await p.click(stopSel);
+    await p.click(stopSel);
+    await p.waitForTimeout(T(400));
+    check("a pressed stop says so, is held and pulses, and the bar's other buttons are held", await bar(), "stopping…/true/true others held:true note:");
+    letGo();
+    await p.waitForTimeout(T(700));
+    check("a failure is said beside it, and the button is itself again", await bar(), "stop/false/false others held:false note:not stopped: the session would not stop");
+    check("with every button as it was before the press", await p.evaluate((sel) =>
+      [...document.querySelector(sel).closest(".acts").querySelectorAll("button")].map((x) => x.disabled).join(), stopSel), wasOff);
   } else {
     console.log("        (no running card here to stop)");
   }
@@ -278,7 +308,28 @@ const check = (label, got, want) => {
   await p.waitForTimeout(T(200));
   check("fork asks which agent", await p.evaluate(() =>
     [...document.querySelectorAll('#list .acts button.agent')].map((b) => b.textContent).join(",")), "Claude Code,codex");
-  await p.click('#list .acts button.agent[data-agent="claude"]');
+  // Pressed, with the server slow (docs/async.md, rules 1 to 5): it says
+  // what it is doing and pulses, the other agent's button cannot be pressed
+  // meanwhile, and past three seconds the wait is counted beside it. It said
+  // "…" with the other button live, and two forks came of two presses.
+  {
+    let letGo, forks = 0;
+    const gate = new Promise((r) => { letGo = r; });
+    await p.route("**/api/fork?**", async (route) => { forks++; await gate; await route.continue(); });
+    await p.click('#list .acts button.agent[data-agent="claude"]');
+    await p.waitForTimeout(T(400));
+    const during = () => p.evaluate(() => {
+      const b = document.querySelector('#list .acts button.agent[data-agent="claude"]'), o = document.querySelector('#list .acts button.agent[data-agent="codex"]');
+      return b.textContent + "/" + b.disabled + "/" + b.classList.contains("busy") + "/" + getComputedStyle(b).animationName
+        + " other:" + o.disabled + " note:" + ((document.querySelector("#list .acts .still") || {}).textContent || "");
+    });
+    check("a pressed fork says so, is held, and pulses; the other agent's button is held too", await during(), "forking…/true/true/actbusy other:true note:");
+    await p.click('#list .acts button.agent[data-agent="codex"]', { force: true, timeout: 1000 }).catch(() => {});
+    await p.waitForTimeout(3600);
+    check("a second press in the meantime asks for nothing more", forks, 1);
+    check("past three seconds the wait is counted beside it", /^still working… [3-9] s$/.test((await during()).split("note:")[1]));
+    letGo();                 // the route stays: let go, it passes every later fork straight on
+  }
   await p.waitForTimeout(T(3500));
   let row = await rowOf("beta");
   const forked = row && row.names.find((n) => n !== "beta");
@@ -1316,6 +1367,33 @@ const check = (label, got, want) => {
     ((document.querySelector(".toast") || {}).textContent || "").includes("no agent is running in @gone2")));
   await sess.unroute("**/api/slot/**");
   await sess.unroute("**/api/peers");
+  // The list while the server is slow, and when it fails (docs/async.md,
+  // rules 6 to 8): it was empty with nothing said, and a failure left it
+  // empty for good.
+  {
+    let letGo, calls = 0, mode = "hold";
+    const gate = new Promise((r) => { letGo = r; });
+    await sess.route("**/api/peers", async (route) => {
+      calls++;
+      if (mode === "hold") await gate;
+      if (mode === "fail") return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+      return route.fulfill({ status: 200, contentType: "application/json",
+                             body: JSON.stringify([{ kind: "claude", name: "late2", session: "late2", via: "dtach" }]) });
+    });
+    const opts = () => sess.evaluate(() => [...document.querySelectorAll("#toslot option")].slice(1)
+      .map((o) => o.textContent.trim() + (o.disabled ? " [not to be chosen]" : "")).join(" | "));
+    await sess.reload();
+    await sess.waitForTimeout(T(1500));
+    check("while the sessions to forward to have not arrived, the list says it is loading", await opts(), "loading sessions… [not to be chosen]");
+    mode = "fail"; letGo();
+    await sess.waitForTimeout(T(800));
+    check("when they cannot be loaded, it says so, and that it is trying again", await opts(), "could not load sessions — retrying [not to be chosen]");
+    const before = calls;
+    mode = "ok";
+    await sess.waitForFunction(() => [...document.querySelectorAll("#toslot option")].some((o) => o.value === "late2"), null, { timeout: T(9000) }).catch(() => {});
+    check("and it is asked again until it has them: then they are the list (" + (calls - before) + " more asked)", await opts(), "↪ @late2");
+    await sess.unroute("**/api/peers");
+  }
 
   // The other end: a forward waiting for this page fills its box, under
   // what was already typed, ready to send -- and only once.

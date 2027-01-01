@@ -53,6 +53,24 @@ m._REPLAY.clear()
 m._replay_keep("t4", [out("output\r\n" * 200), out(PROMPT), out("\x1b[?25h")])
 check("a long session ending on the prompt is asking", m.replay_asking("t4"))
 
+# codex's menu of choices, as its safety check drew it on a live session: a
+# turn stopped, rewrites of the request offered. Not known as a question,
+# every "Keep going" from the page was typed into it and chose the first.
+MENU = ("\x1b[1m\u25a0 Couldn\u2019t start a new chat for this rewrite.\x1b[0m\r\n"
+        "  You can choose a rewrite to start a new chat\r\n  with your earlier context:\r\n\r\n"
+        "\x1b[1m\u203a 1. Review the interval's impact\x1b[0m\r\n  2. Plan a safer conversion\r\n"
+        "  3. Prepare a checklist\r\n  4. Give feedback\r\n\r\n"
+        "  \x1b[2menter\x1b[22m select \u00b7 \x1b[2mesc\x1b[22m back")
+m._REPLAY.clear()
+m._replay_keep("t5", [out("working...\r\n")] * 5 + [out(MENU)])
+check("a menu of choices at the end of the output is asking", m.replay_asking("t5"))
+m._REPLAY.clear()
+m._replay_keep("t6", [out(MENU), out("\x1b[2J\x1b[H"), out("Reviewing the interval's impact now.\r\n" * 12)])
+check("chosen from and drawn over, it is not", not m.replay_asking("t6"))
+m._REPLAY.clear()
+m._replay_keep("t7", [out("Use the arrow keys, then enter, to select an entry; esc goes back a page in less.\r\n" * 3)])
+check("a sentence about selecting things is not a menu", not m.replay_asking("t7"))
+
 # --- from the transcript: the last thing codex wrote is a command call with
 # no output, and the file has gone quiet. Rollout lines in codex's shape.
 import json

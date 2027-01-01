@@ -57,5 +57,29 @@ m.claude_path = lambda sid: None
 check("before its first message: nothing, not the other card's", m.transcript_for("simcc2", PINNED), "")
 m.claude_path = lambda sid: "/x/%s.jsonl" % sid if sid == SID else None
 check("then exactly its own", m.transcript_for("simcc2", PINNED), "codex?file=claude:" + SID)
+
+# A card defined long ago: "claude --continue", nothing in its environment
+# for a hook to report under, and its conversation no longer found by its
+# folder -- the session has worked somewhere under it since. Its own record
+# says which conversation it is in. Two such cards had no web view.
+OLD = "cd /w/old && claude --continue --autocompact 1m || claude --model opus"
+OWN = "7f352699-1111-4222-8333-444444444444"
+m.FOLDERS.clear()
+m.FOLDERS["old"] = "/w/old"
+m.claude_files = lambda limit=40: []
+m.claude_path = lambda sid: "/x/%s.jsonl" % sid if sid == OWN else None
+record = {"sessionId": OWN, "status": "idle"}
+m.claude_infos = lambda name, path: [record] if name == "old" and record else []
+m.SUFFIX = "2"
+check("a Claude card found by nothing else shows the conversation its own record names",
+      m.transcript_for("old2", OLD), "codex?file=claude:" + OWN)
+record["sessionId"] = "99999999-1111-4222-8333-444444444444"
+check("but not one that is not on disk: nothing, until it has said something", m.transcript_for("old2", OLD), "")
+record.clear()
+check("and a card with no record has none to go by", m.transcript_for("old2", OLD), "")
+m.claude_infos = lambda name, path: [{"sessionId": OWN}]
+check("a card that is not this server's is not looked up by another's record", m.transcript_for("stranger2", OLD), "")
+check("a codex card is never given a Claude conversation by this road",
+      m.transcript_for("old2", "export ROOST_NAME=old2; cd /w/old && codex"), "")
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

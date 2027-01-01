@@ -39,7 +39,36 @@ printf 'export ROOST_NAME=orbit; cd %s && claude --resume %s\n' "$S/h/src/orbit"
 printf 'export ROOST_NAME=atlas-cx; cd %s && codex\n' "$S/h/src/atlas" > "$S/h/.dtach/atlas-cx.cmd"
 printf 'export ROOST_NAME=quill; cd %s && codex\n' "$S/h/src/quill" > "$S/h/.dtach/quill.cmd"
 printf 'export ROOST_NAME=orbit-gk; cd %s && grok\n' "$S/h/src/orbit" > "$S/h/.dtach/orbit-gk.cmd"
-printf '# Design\n\nThe retry queue keeps at most 64 entries.\n' > "$S/h/src/atlas/docs/design.md"
+mkdir -p "$S/h/src/atlas/client" "$S/h/src/atlas/tests"
+cat > "$S/h/src/atlas/docs/design.md" <<'MD'
+# Design
+
+## Retries
+
+An upload that fails is tried again on a schedule: half a second, two
+seconds, eight, then thirty. After five minutes in all it gives up.
+
+## The queue
+
+The retry queue keeps at most 64 entries. A 65th replaces the oldest
+finished one, never one that is still waiting.
+
+When the ceiling is reached the upload is marked failed and stays listed
+until someone retries it or clears it.
+MD
+cat > "$S/h/src/atlas/docs/queue.md" <<'MD'
+# The queue
+
+| state | kept | replaced by a newer entry |
+|---|---|---|
+| waiting | always | never |
+| failed | until cleared | never |
+| finished | while there is room | oldest first |
+
+The size is `QUEUE_MAX` in `client/upload.py`.
+MD
+printf 'QUEUE_MAX = 64\n\n\ndef backoff(attempt: int) -> float:\n    """Seconds to wait before the next try."""\n    return min(30.0, 0.5 * 4 ** (attempt - 1))\n' > "$S/h/src/atlas/client/upload.py"
+printf 'from client.upload import backoff\n\n\ndef test_schedule():\n    assert [backoff(n) for n in (1, 2, 3, 4)] == [0.5, 2.0, 8.0, 30.0]\n' > "$S/h/src/atlas/tests/test_retry.py"
 mkdir -p "$S/h/.claude/projects/atlas" "$S/h/.claude/projects/orbit" "$S/h/.codex/sessions/2026/11/02"
 python3 - "$S/h/.claude/projects/atlas/$A.jsonl" "$S/h/.claude/projects/orbit/$O.jsonl" \
           "$S/h/.codex/sessions/2026/11/02/rollout-2026-11-02T09-00-00-0000-quill.jsonl" "$S/h/src" <<'PY'
@@ -111,7 +140,7 @@ for _ in $(seq 30); do [ -S "$SOCK" ] && break; sleep 0.2; done
 python3 tests/fwd.py "$SOCK" "$PORT" > "$S/fwd.log" 2>&1 &
 FWD=$!
 sleep 1
-PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" OUT="$REPO/docs/img" FORBID="$FORBID" node tests/readme_shots.js
+PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" OUT="$REPO/docs/img" FORBID="$FORBID" DESIGN="$S/h/src/atlas/docs/design.md" node tests/readme_shots.js
 RC=$?
 kill "$FWD" 2>/dev/null
 for pid in $(pgrep -x -f "python3 server.py"); do

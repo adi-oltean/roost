@@ -33,6 +33,14 @@ async function page(b, opts, init) {
   const ctx = await b.newContext(opts);
   const p = await ctx.newPage();
   if (init) await p.addInitScript(init);
+  // On the context, so a window a page opens -- a file, from a linked path --
+  // is told the same.
+  await ctx.route("**/api/peers", (route) => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify([{ kind: "claude", name: "atlas", session: "atlas", via: "dtach" },
+                          { kind: "claude", name: "orbit", session: "orbit", via: "dtach" },
+                          { kind: "codex", name: "quill", session: "quill", via: "dtach" }]) }));
+  await ctx.route("**/api/say?**", (route) => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify({ result: "sent to claude:atlas (dtach)" }) }));
   await p.route("**/api/status", async (route) => {
     const r = await route.fetch();
     const rows = await r.json();
@@ -94,6 +102,65 @@ async function drag(frames, p, x0, y0, x1, y1, steps) {
   await p.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await finger(p, -1, -1);
 }
+// A mouse: the pointer is not in a screenshot, so the same dot marks it.
+async function moveTo(frames, p, x, y, steps = 4) {
+  const from = p.at || { x: 450, y: 300 };
+  for (let i = 1; i <= steps; i++) {
+    const cx = Math.round(from.x + (x - from.x) * i / steps), cy = Math.round(from.y + (y - from.y) * i / steps);
+    await p.mouse.move(cx, cy);
+    await finger(p, cx, cy);
+    await sleep(30);
+    await frame(frames, p);
+  }
+  p.at = { x, y };
+}
+async function clickOn(frames, p, sel, hold) {
+  const r = await p.locator(sel).first().boundingBox();
+  if (!r) { problems.push("nothing to click at " + sel); return; }
+  await moveTo(frames, p, Math.round(r.x + Math.min(r.width / 2, 60)), Math.round(r.y + r.height / 2));
+  await p.mouse.down(); await p.mouse.up();
+  await sleep(250);
+  await frame(frames, p, hold);
+}
+// Text selected as a person selects it: pressed at its start, dragged to its end.
+async function sweep(frames, p, sel, text) {
+  const r = await p.evaluate(([sel, text]) => {
+    for (const el of document.querySelectorAll(sel)) {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const k = n.data.indexOf(text);
+        if (k < 0) continue;
+        el.scrollIntoView({ block: "center" });
+        const g = document.createRange();
+        g.setStart(n, k); g.setEnd(n, k + text.length);
+        const rs = g.getClientRects(), a = rs[0], b = rs[rs.length - 1];
+        return { x0: a.left + 1, y0: a.top + a.height / 2, x1: b.right - 1, y1: b.top + b.height / 2 };
+      }
+    }
+    return null;
+  }, [sel, text]);
+  if (!r) { problems.push("no such text to select: " + text); return; }
+  await moveTo(frames, p, Math.round(r.x0), Math.round(r.y0));
+  await p.mouse.down();
+  for (let i = 1; i <= 5; i++) {
+    const x = Math.round(r.x0 + (r.x1 - r.x0) * i / 5), y = Math.round(r.y0 + (r.y1 - r.y0) * i / 5);
+    await p.mouse.move(x, y);
+    await finger(p, x, y);
+    await sleep(40);
+    await frame(frames, p);
+  }
+  await p.mouse.up();
+  p.at = { x: Math.round(r.x1), y: Math.round(r.y1) };
+  await sleep(600);
+  await frame(frames, p, 50);
+}
+async function typeIn(frames, p, sel, text) {
+  await p.focus(sel);
+  for (let i = 0; i < text.length; i += 6) {
+    await p.keyboard.type(text.slice(i, i + 6));
+    await frame(frames, p);
+  }
+}
 async function settle(frames, p, n, hold) {
   for (let i = 0; i < n; i++) { await sleep(90); await frame(frames, p, i === n - 1 ? hold : undefined); }
 }
@@ -143,7 +210,7 @@ async function gif(b, frames, file, max) {
   console.log("  " + file + "  " + kb + " KB, " + raw.length + " frames, " + secs.toFixed(1) + " s; read back: " + back.n
               + " frames, its last " + back.off.toFixed(1) + " of 255 from the page's");
   if (kb > max) problems.push(file + " is " + kb + " KB, over " + max);
-  if (secs > 8.5) problems.push(file + " runs " + secs.toFixed(1) + " s, over 8");
+  if (secs > 12.5) problems.push(file + " runs " + secs.toFixed(1) + " s, over 12");
 }
 
 (async () => {
@@ -248,6 +315,96 @@ async function gif(b, frames, file, max) {
   await note(p);
   await gif(b, frames, "scroll-desktop.gif", 3000);
   await p.context().close();
+
+  // --- a desktop browser: a path in an answer is a link; the file opens in
+  // the viewer, with the tree of its folder beside it
+  const SMALLDESK = { viewport: { width: 900, height: 600 }, deviceScaleFactor: 1 };
+  p = await page(b, SMALLDESK);
+  await p.goto(BASE + "/t?name=atlas");
+  await sleep(4000);
+  await p.evaluate(() => {
+    const a = [...document.querySelectorAll("#hist a.fileref, #hist a.pathref")].find((x) => x.textContent.includes("docs/design.md"));
+    if (a) a.scrollIntoView({ block: "center" });
+  });
+  await sleep(400);
+  frames = [];
+  await frame(frames, p, 70);
+  const link = await p.evaluate(() => {
+    const a = [...document.querySelectorAll("#hist a.fileref, #hist a.pathref")].find((x) => x.textContent.includes("docs/design.md"));
+    if (!a) return null;
+    const r = a.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  });
+  if (!link) problems.push("the path in the answer is not a link");
+  else {
+    await moveTo(frames, p, link.x, link.y, 6);
+    await frame(frames, p, 40);
+    const [doc] = await Promise.all([p.context().waitForEvent("page", { timeout: 8000 }), p.mouse.click(link.x, link.y)]);
+    await doc.waitForLoadState();
+    await sleep(1500);
+    await frame(frames, doc, 110);
+    if (!(await doc.evaluate(() => document.body.classList.contains("tree")))) await clickOn(frames, doc, "#treebtn", 30);
+    await settle(frames, doc, 4, 90);
+    const other = doc.locator("#tree >> text=queue.md").first();
+    if (await other.count()) {
+      const r = await other.boundingBox();
+      await moveTo(frames, doc, Math.round(r.x + 30), Math.round(r.y + r.height / 2), 5);
+      await doc.mouse.down(); await doc.mouse.up();
+      await settle(frames, doc, 6, 160);
+    } else problems.push("the tree does not list the folder's other file");
+    await finger(doc, -1, -1);
+    await note(doc);
+  }
+  await gif(b, frames, "files-desktop.gif", 3000);
+  await p.context().close();
+
+  // --- notes on a selection, in a conversation: select, say what is wanted
+  // of it, again on another passage, and they go to the agent as one message
+  p = await page(b, SMALLDESK);
+  await p.goto(BASE + "/t?name=atlas");
+  await sleep(4000);
+  frames = [];
+  await sweep(frames, p, "#hist .e.asst .md p", "The queue holds 64 entries");
+  await clickOn(frames, p, '#cmtbar button[data-k="expand"]', 40);
+  await clickOn(frames, p, "#cmtadd", 50);
+  await sweep(frames, p, "#hist .e.asst .md p", "The two for a cold cache fail");
+  await clickOn(frames, p, '#cmtbar button[data-k="ask"]', 30);
+  await typeIn(frames, p, "#cmttext", "is the cache shared between tests?");
+  await clickOn(frames, p, "#cmtadd", 70);
+  await clickOn(frames, p, "#cmtsend", 40);
+  await finger(p, -1, -1);
+  await settle(frames, p, 5, 180);
+  await note(p);
+  await gif(b, frames, "notes-conversation.gif", 3000);
+  await p.context().close();
+
+  // --- and in a file: the same, sent to the session that works there
+  p = await page(b, SMALLDESK);
+  await p.goto(BASE + "/file?path=" + encodeURIComponent(process.env.DESIGN));
+  await sleep(2000);
+  // Who a note on this file goes to is the server's to say, from the
+  // sessions running; the fixture's are stand-ins that are not.
+  await p.evaluate(() => {
+    SESSION = { default: "atlas", why: "works in this folder", here: ["atlas"] };
+    if (typeof cmtPeers === "function") cmtPeers();
+  });
+  await sleep(800);
+  frames = [];
+  await frame(frames, p, 70);
+  await sweep(frames, p, "main p", "keeps at most 64 entries");
+  await clickOn(frames, p, '#cmtbar button[data-k="explain"]', 30);
+  await typeIn(frames, p, "#cmttext", "why 64?");
+  await clickOn(frames, p, "#cmtadd", 60);
+  await sweep(frames, p, "main p", "marked failed and stays listed");
+  await clickOn(frames, p, '#cmtbar button[data-k="fix"]', 30);
+  await typeIn(frames, p, "#cmttext", "say who is told");
+  await clickOn(frames, p, "#cmtadd", 80);
+  await clickOn(frames, p, "#cmtsend", 40);
+  await finger(p, -1, -1);
+  await settle(frames, p, 5, 180);
+  await note(p);
+  await gif(b, frames, "notes-file.gif", 3000);
+  await p.context().close();
   await b.close();
 
   // --- nothing of the machine this ran on (rule 4)
@@ -257,7 +414,8 @@ async function gif(b, frames, file, max) {
     if (seen.some((t) => re.test(t))) problems.push("a page showed \u201c" + w + "\u201d, which is this machine's");
   }
   for (const f of ["dashboard.png", "settings.png", "session-web.png", "dashboard-phone.png", "session-phone.png",
-                   "swipe-phone.gif", "scroll-phone.gif", "scroll-desktop.gif"])
+                   "swipe-phone.gif", "scroll-phone.gif", "scroll-desktop.gif", "files-desktop.gif",
+                   "notes-conversation.gif", "notes-file.gif"])
     if (!fs.existsSync(path.join(OUT, f))) problems.push(f + " was not written");
   console.log("  checked " + seen.length + " pages against " + FORBID.length + " names of this machine");
   for (const x of problems) console.log("  PROBLEM  " + x);

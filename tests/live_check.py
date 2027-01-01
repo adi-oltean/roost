@@ -100,6 +100,18 @@ for c in cards:
         check("@%s (%s) shows a conversation of its own harness" % (page, c["harness"]),
               st == 200 and m and m.group(1).startswith(c["harness"] + ":"), (st, m and m.group(1)))
         continue
+    if st == 200 and m and not m.group(1) and c.get("kind") == "claude":
+        # A Claude card on a conversation of its own that has never been
+        # sent a message has no conversation yet: Claude Code writes the
+        # file with the first one. That is not a web view gone missing.
+        try:
+            cmd = (Path.home() / ".dtach" / (page + ".cmd")).read_text()
+        except OSError:
+            cmd = ""
+        pin = re.search(r"--(?:resume|session-id)\s+([0-9a-f]{8}-[0-9a-f-]{27})", cmd)
+        if pin and not list((Path.home() / ".claude" / "projects").glob("*/%s.jsonl" % pin.group(1))):
+            print("  note  @%s has no conversation yet: it has never been sent a message" % page)
+            continue
     check("@%s has a web view" % page, st == 200 and m and m.group(1), (st, m and m.group(1)))
     # ...and it loads, the request the page makes, rendered. Naming the
     # conversation passed for alphacc2 while every load of it was a 500: one

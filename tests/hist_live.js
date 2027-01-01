@@ -305,6 +305,19 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
       cg.offered = await p.locator("#hist .goaloffer button").count();
       if (cg.offered) { await p.click("#hist .goaloffer button"); for (let i = 0; i < 20 && !sent.length; i++) await sleep(250); }
       cg.offerSent = sent.slice();
+      // Sent, and not yet in the session's record: the button is still at
+      // it, pulsing -- it went straight back to "Set goal", and the press
+      // looked like one that had done nothing. Recorded, it says so.
+      await sleep(2500);
+      const offer = () => p.evaluate(() => {
+        const b = document.querySelector("#hist .goaloffer button");
+        return b.textContent + "/" + b.disabled + "/" + b.classList.contains("busy") + "/" + getComputedStyle(b).animationName
+          + " note:" + document.querySelector("#hist .goaloffer .gonote").textContent;
+      });
+      cg.setting = await offer();
+      add(f, [gs({ met: false, sentinel: true, condition: "REACH-ORBIT and hold it" })]);
+      for (let i = 0; i < 16; i++) { await sleep(500); if (!(await offer()).startsWith("setting")) break; }
+      cg.set = await offer();
       await p.unroute("**/api/say?**");
     }
     console.log(JSON.stringify({ kind, firstShown: first, keptSelection, lastReplyShownWithoutReload: seen, lastTitle, firstTitle, goal, cg }));
@@ -314,7 +327,9 @@ const add = (f, rows) => fs.appendFileSync(f, rows.map((r) => JSON.stringify(r) 
              && cg.judged === cg.active && cg.full === "KEEP-THE-TESTS-GREEN until the release is cut\n\nits last check: two tests still fail"
              && cg.armed === "clear it?/0" && JSON.stringify(cg.clearSent) === '["/goal clear"]' && cg.clearing === "clearing…"
              && cg.cleared === "shown|||set goal" && cg.achieved === "shown|achieved|SHIP-IT|change"
-             && cg.offered === 1 && JSON.stringify(cg.offerSent) === '["/goal REACH-ORBIT and hold it"]'))
+             && cg.offered === 1 && JSON.stringify(cg.offerSent) === '["/goal REACH-ORBIT and hold it"]'
+             && cg.setting === "setting…/true/true/goalbusy note:"
+             && cg.set === "Set goal/false/false/none note:set — it is the goal now"))
          && (kind !== "codex" || (goal.bar === "SHIP-THE-PLANNER.md" && goal.mark
              && [goal.row, goal.rowPhone].every((r) => r && r.state && r.oneLine && r.left && r.right && r.apart)
              && [goal.paused, goal.pausedPhone].every((s) => s && s.text === "paused ▶" && s.shown && s.whole && s.before && s.inside)
