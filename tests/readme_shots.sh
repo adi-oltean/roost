@@ -33,6 +33,25 @@ for a in claude codex grok; do
   printf '#!/bin/sh\n[ "$1" = --version ] && { echo "9.9.9 (stand-in %s)"; exit 0; }\nexec sleep 3600\n' "$a" > "$S/bin/$a"
   chmod +x "$S/bin/$a"
 done
+# The one whose terminal is shown draws a screen and answers a line typed
+# into it: the terminal tab is the real one -- ttyd, dtach, the relay -- and
+# what runs in it is this, which says so on its first line.
+cat > "$S/bin/claude" <<'SH'
+#!/bin/bash
+[ "$1" = --version ] && { echo "9.9.9 (stand-in claude)"; exit 0; }
+[ "$ROOST_NAME" = atlas ] || exec sleep 3600
+printf '\033[2J\033[H\033[2m stand-in agent \302\267 ~/src/atlas\033[0m\n\n'
+printf '\033[1;36m>\033[0m Keep going until they all pass.\n\n'
+printf '\033[32m\342\227\217\033[0m Working on the cold-cache case now: the test will warm\n  the cache itself and then measure.\n\n'
+printf '  \033[2m$ pytest tests/test_retry.py -q\033[0m\n  ....\033[31mFF\033[0m  4 passed, \033[31m2 failed\033[0m\n\n'
+while printf '\033[1;36m>\033[0m ' && IFS= read -r line; do
+  [ -n "$line" ] || continue
+  printf '\n\033[32m\342\227\217\033[0m Running them with the cache warmed first.\n\n'
+  printf '  \033[2m$ pytest tests/test_retry.py -q\033[0m\n  ......  \033[32m6 passed\033[0m in 1.42s\n\n'
+done
+exec sleep 3600
+SH
+chmod +x "$S/bin/claude"
 A=aaaaaaaa-1111-4222-8333-444444444444; O=bbbbbbbb-1111-4222-8333-444444444444
 printf 'export ROOST_NAME=atlas; cd %s && claude --resume %s\n' "$S/h/src/atlas" "$A" > "$S/h/.dtach/atlas.cmd"
 printf 'export ROOST_NAME=orbit; cd %s && claude --resume %s\n' "$S/h/src/orbit" "$O" > "$S/h/.dtach/orbit.cmd"
@@ -137,14 +156,24 @@ open(quill, "w").write("".join(json.dumps(r) + "\n" for r in rows))
 PY
 ( cd "$S/app" && PATH="$S/bin:/usr/bin:/bin" HOME="$S/h" nohup python3 server.py > "$S/srv.log" 2>&1 & )
 for _ in $(seq 30); do [ -S "$SOCK" ] && break; sleep 0.2; done
+# A terminal service of the fixture's own, in its scratch home: the terminal
+# tab in a picture is never the live machine's.
+TTYD_BIN=${TTYD:-$(command -v ttyd || echo "$HOME/.local/bin/ttyd")}
+HOME="$S/h" PATH="$S/bin:$PATH" nohup "$TTYD_BIN" -W -a -O -i "$S/h/.dtach/t.sock" -H Tailscale-User-Login \
+  -t fontSize=13 -t disableLeaveAlert=true -t 'theme={"background":"#0e0e11"}' "$S/app/attach.sh" > "$S/ttyd.log" 2>&1 &
+TTYD_PID=$!
 python3 tests/fwd.py "$SOCK" "$PORT" > "$S/fwd.log" 2>&1 &
 FWD=$!
 sleep 1
 PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" OUT="$REPO/docs/img" FORBID="$FORBID" DESIGN="$S/h/src/atlas/docs/design.md" node tests/readme_shots.js
 RC=$?
-kill "$FWD" 2>/dev/null
+kill "$FWD" "$TTYD_PID" 2>/dev/null
 for pid in $(pgrep -x -f "python3 server.py"); do
   [ "$(readlink "/proc/$pid/cwd")" = "$S/app" ] && kill "$pid"
+done
+# What the terminal tab started: whatever has the scratch home as its own.
+for d in /proc/[0-9]*; do
+  grep -qz "^HOME=$S/h\$" "$d/environ" 2>/dev/null && kill "${d#/proc/}" 2>/dev/null
 done
 rm -f "$SOCK"
 [ $RC = 0 ] && echo "readme pictures: written to docs/img" || { echo "readme pictures: FAILED"; tail -n 5 "$S/srv.log"; }

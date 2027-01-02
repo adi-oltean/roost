@@ -162,8 +162,8 @@ separate choice. Add it to `harnesses` in `config.json`:
 It is then offered beside its harness under its label. Options come only
 from that file, never from a page.
 
-The header shows which build of roost is running, as a number, before the
-buttons.
+The header shows which build of roost is running — "build #412" — before the
+buttons; it is a link to that commit on GitHub.
 
 ### Names
 
@@ -262,6 +262,10 @@ Markdown is rendered server-side: headings, lists, tables, code with syntax
 colouring, and maths through KaTeX — both libraries served from `vendor/`, not
 a CDN, so it works on a tailnet with no route out. Paths and URLs are links
 here too, and a GitHub link is offered beside a path that is in a pushed repo.
+A picture the text embeds — `![alt](plot.png)`, or an `<img>` tag as a README
+uses — is shown in place, an animated GIF playing, when it is an image file on
+this machine; in a markdown file opened in the viewer too. A picture from
+another site is never fetched: it stays a link.
 
 ### Terminal
 

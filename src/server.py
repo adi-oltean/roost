@@ -194,6 +194,34 @@ def _build_no():
 
 BUILD_NO = _build_no()
 
+
+def _build_chip():
+    """The header's "build #412": a bare "#412" did not say what it counted.
+    A link to the commit it is, where the code is a GitHub checkout."""
+    if _BUILD_CHIP:
+        return _BUILD_CHIP[0]
+    _BUILD_CHIP.append(_build_chip_made())
+    return _BUILD_CHIP[0]
+
+
+_BUILD_CHIP = []                       # made once: the commit does not move under a running server
+
+
+def _build_chip_made():
+    label = "build " + _html.escape(BUILD_NO)
+    title = _html.escape("roost build %s (%s)" % (BUILD_NO, BUILD), quote=True)
+    try:
+        here = Path(__file__).resolve()
+        slug = git_repo(here)[0]
+        sha = subprocess.run(["git", "-C", str(here.parent), "rev-parse", "HEAD"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        if slug and _re.fullmatch(r"[0-9a-f]{40}", sha):
+            return ('<a id="build" href="https://github.com/%s/commit/%s" target="_blank" rel="noreferrer" '
+                    'title="%s — open the commit">%s</a>' % (_html.escape(slug, quote=True), sha, title, label))
+    except Exception:
+        pass
+    return '<span id="build" title="%s">%s</span>' % (title, label)
+
 # Changes on every start. /term is relayed through this process now, so a
 # restart drops every terminal websocket -- something that never happened
 # when tailscale serve proxied straight to ttyd. The page watches this and
@@ -4354,6 +4382,12 @@ _MD_STRIKE = _re.compile(r"~~(.+?)~~", _re.S)
 # opening bracket scan to the end of the line, which is quadratic, and a
 # regex holds the GIL -- one crafted README froze every request.
 _MD_LINK = _re.compile(r"\[([^\]\[]*)\]\(([^)\s\[]+)(?:\s+\"[^\"]*\")?\)")
+# Pictures, as they read once the line is escaped: "![alt](path)", with a
+# title allowed after the path, and the <img> tag a README uses to set a width.
+_MD_IMG = _re.compile(r"!\[([^\]\[]*)\]\(([^)\s\[]+)(?:\s+&quot;[^)]{0,300}?&quot;)?\)")
+_MD_HTMLIMG = _re.compile(r"&lt;img\s+([^<>]{1,2000}?)\s*/?&gt;")
+_MD_ATTR = _re.compile(r"([A-Za-z]+)\s*=\s*&quot;(.*?)&quot;")
+_MD_PTAG = _re.compile(r"&lt;/?p(?:\s+align=&quot;\w+&quot;)?&gt;")
 # Reference links: "[text][label]" or the collapsed "[label][]", against
 # definitions gathered from lines like "[label]: https://…". A document that
 # cites thirty commits keeps them at the bottom rather than inline, and until
@@ -4458,6 +4492,33 @@ def _md_inline(s, base="", refs=None):
             return hold(_anchor(ref, text, _html.escape(target), "fileref"))
         # Not something we can reach: keep the target visible as text.
         return "%s (%s)" % (text, _html.escape(target))
+
+    # A picture the document embeds is shown, animation and all, when it is a
+    # file here: a README's pictures were its alt text with a "!" in front,
+    # and its <img> tags were printed as source. Only a local raster image,
+    # through the same route and checks as any file -- a picture somewhere
+    # else would tell that somewhere the page was opened, and stays a link.
+    def picture(target, alt, width=""):
+        url, full = ref_and_path(_html.unescape(target), base)
+        if not url or not FILE_TYPES.get(Path(full).suffix.lower(), "").startswith("image/"):
+            return None
+        return hold('<a class="mdimg" href="%s"><img src="file?raw=1&amp;path=%s" alt="%s" loading="lazy"%s '
+                    'style="max-width:100%%;height:auto;vertical-align:top;border-radius:6px"></a>'
+                    % (_html.escape(url, quote=True), _url_q(full), _html.escape(_html.unescape(alt), quote=True),
+                       ' width="%s"' % width if width.isdigit() else ""))
+    def md_img(m):
+        return picture(m.group(2), m.group(1)) or link(m)
+    def html_img(m):
+        at = dict((k.lower(), v) for k, v in _MD_ATTR.findall(m.group(1)))
+        return picture(at.get("src", ""), at.get("alt", ""), at.get("width", "")) or m.group(0)
+    if "&lt;img" in s:
+        had = len(spans)
+        s = _MD_HTMLIMG.sub(html_img, s)
+        if len(spans) > had and _MD_PTAG.search(s):
+            # The <p> a README wraps a row of pictures in: the row stays a
+            # row, its source's line ends not breaks between the pictures.
+            s = _MD_PTAG.sub("", s).replace("&lt;br&gt;", " ").strip()
+    s = _MD_IMG.sub(md_img, s)
     s = _MD_LINK.sub(link, s)
 
     if refs:
@@ -9855,7 +9916,8 @@ PAGE = """<!doctype html>
   /* Which build this is, small, before the buttons: it takes their place
      at the right, and they follow it. */
   #hdr #build { margin-left: auto; font-size: .72rem; font-weight: 400; color: #6f6f76;
-                font-variant-numeric: tabular-nums; white-space: nowrap; }
+                font-variant-numeric: tabular-nums; white-space: nowrap; text-decoration: none; }
+  #hdr a#build:hover { color: #9aa0aa; text-decoration: underline; }
   #hdr #build + #new { margin-left: .1rem; }
   #hdr #cog { background: none; border: 0; padding: .3rem .4rem; margin: 0; color: #7aa7ff;
               border-radius: 8px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
@@ -10137,7 +10199,7 @@ PAGE = """<!doctype html>
     <span>roost</span>
   </button>
   <span class="hint">tap a session for its actions</span>
-  <span id="build" title="roost build __BUILDTITLE__">__BUILDNO__</span>
+  __BUILDCHIP__
   <button id="new" type="button" title="new session — pick a repository">
     <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"
          fill="none" stroke="currentColor" stroke-width="1.9"
@@ -11134,15 +11196,45 @@ function mgEl(tag, cls, text) {
   if (text !== undefined) e.textContent = text;
   return e;
 }
+// The panel is drawn the moment the cog is pressed, with what is known --
+// this device's switch, the harnesses the page already has, the versions
+// from the last time -- and each part the server has to be asked for says
+// "loading…" until it comes (docs/async.md, rules 6 to 8). It was one word,
+// "checking…", until every answer was in, and with the server slow that
+// was all the cog ever showed. Each is asked for on its own, so a slow one
+// holds up nothing else; one that fails says so and is asked again.
+let mgLast = null, mgTry = 0, mgAsk = 0;
 async function mgLoad(fresh) {
   clearTimeout(mgTimer);
   if (mg.hidden) return;
-  let j;
-  try { j = await (await fetch("api/manage" + (fresh ? "?fresh=1" : ""), { cache: "no-store" })).json(); }
-  catch (e) { mg.textContent = "could not ask the server: " + e; return; }
-  mgHarness = await harnessLoad();
-  mgDraw(j);
+  // An answer to an earlier asking is not drawn over a later one's: the cog
+  // closed and opened again asks again, and the first may answer last.
+  const mine = ++mgAsk;
+  if (!mg.querySelector(".ag")) mgDraw(mgLast || { pending: true });
   healthPeek(true);
+  harnessLoad().then((all) => {
+    if (!all) return;
+    mgHarness = all;
+    if (!mg.hidden) mgDraw(mgLast || { pending: true, failed: mgTry > 0 });
+  });
+  let j;
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 20000);
+  try {
+    j = await (await fetch("api/manage" + (fresh ? "?fresh=1" : ""), { cache: "no-store", signal: stop.signal })).json();
+    if (!j || j.error) throw new Error((j && j.error) || "no answer");
+  } catch (e) {
+    clearTimeout(t);
+    if (mg.hidden || mine !== mgAsk) return;
+    mgDraw(mgLast ? Object.assign({}, mgLast, { failed: true }) : { pending: true, failed: true });
+    mgTimer = setTimeout(mgLoad, [2000, 5000][mgTry++] || 15000);
+    return;
+  }
+  clearTimeout(t);
+  if (mine !== mgAsk) return;
+  mgTry = 0;
+  mgLast = j;
+  if (mg.hidden) return;
+  mgDraw(j);
   if (j.job && j.job.running) mgTimer = setTimeout(mgLoad, 2000);
 }
 function mgButton(agent, scope, text, off) {
@@ -11188,7 +11280,13 @@ function healthDraw() {
   const h = healthLast;
   let box = document.getElementById("mghealth");
   if (!h || !h.checks) { if (box) box.remove(); return; }
-  if (!box) { box = mgEl("div", "ag"); box.id = "mghealth"; box.dataset.agent = "health"; mg.prepend(box); }
+  // After the switches, which are what the cog is opened for: the
+  // measurements are a long list, and were the first thing in it.
+  if (!box) {
+    box = mgEl("div", "ag"); box.id = "mghealth"; box.dataset.agent = "health";
+    const foot = mg.querySelector(":scope > .foot");
+    if (foot) mg.insertBefore(box, foot); else mg.append(box);
+  }
   box.textContent = "";
   box.append(mgEl("h2", "", "Health"));
   const say = (c) => c.what + ": " + c.value + (c.unit ? " " + c.unit : "");
@@ -11226,10 +11324,16 @@ function mgDraw(j) {
     const box = mgEl("div", "ag");
     box.dataset.agent = agent;
     box.append(mgEl("h2", "", AGENT_NAMES[agent]));
+    if (j.pending) {
+      box.append(mgEl("div", "ver wait", j.failed ? "could not load \\u2014 retrying" : "loading\\u2026"));
+      mg.append(box);
+      continue;
+    }
     const ver = mgEl("div", "ver");
     ver.append("installed ", mgEl("b", "", a.installed || "not found"),
                " · " + run.length + " running, " + behind.length + " on an older version");
     box.append(ver);
+    if (j.failed) box.append(mgEl("div", "names wait", "could not ask again \\u2014 retrying; this is from the last time"));
     if (behind.length) {
       box.append(mgEl("div", "names", "older: " + behind.map((s) =>
         "@" + s.label + (s.version ? " (" + s.version + ")" : "")).join(", ")));
@@ -11285,6 +11389,11 @@ function mgDraw(j) {
       if ((!h.fixed || h.variant_of) && notes.length) hb.append(mgEl("div", "names", notes.join(" \\u00b7 ")));
     }
     mg.append(hb);
+  } else {
+    const hb = mgEl("div", "ag");
+    hb.dataset.agent = "harnesses";
+    hb.append(mgEl("h2", "", "Harnesses"), mgEl("div", "ver wait", "loading\\u2026"));
+    mg.append(hb);
   }
   // Not the server's but this browser's: what a session's page keeps ready
   // of the sessions seen lately, for a swipe to one (see the session page,
@@ -11330,7 +11439,7 @@ cog.onclick = (e) => {
   mg.hidden = !mg.hidden;
   cog.classList.toggle("on", !mg.hidden);
   cog.setAttribute("aria-expanded", String(!mg.hidden));
-  if (!mg.hidden) { mg.textContent = "checking…"; mgLoad(); }
+  if (!mg.hidden) { mgDraw(mgLast || { pending: true }); mgLoad(); }
 };
 mg.addEventListener("click", (e) => e.stopPropagation());
 
@@ -11552,7 +11661,7 @@ function pagentDraw() {
   }
   if (!HARNESSES.some((h) => h.name === pAgent)) pagent("claude");
 }
-harnessLoad();
+harnessLoad().then((all) => { if (all) mgHarness = all; });   // there for the cog before it is opened
 
 function pdraw() {
   if (!pTree) return;
@@ -11693,7 +11802,7 @@ document.getElementById("home").onclick = () => {
 </body>
 </html>
 """.replace("__FILESICON__", files_icon(24)) \
-   .replace("__BUILDNO__", _html.escape(BUILD_NO)).replace("__BUILDTITLE__", _html.escape(BUILD_NO + " (" + BUILD + ")", quote=True)) \
+   .replace("__BUILDCHIP__", _build_chip()) \
    .replace("__GHSRC__", _js([s.get("org") or s.get("user") or "" for s in REPO_SOURCES]))
 
 

@@ -26,10 +26,12 @@ to how they are made, are checked against this file.
    the tree as before; pictures are binary, so this check is what covers
    them.
 5. **Few, and each earns its place.** A picture is in the README only if
-   it shows something a sentence does not. Five at most.
-6. **Small.** PNG, 1400 px wide for a desktop picture and a 412 px wide
-   phone at pixel ratio 2 (824 px) for a phone one, under 400 KB each.
-   They are in the repository, and every clone carries them.
+   it shows something a sentence does not, and nothing is shown twice: a
+   page that an animation shows has no still as well.
+6. **Small, and cut to what it shows.** A still is the part of the page it
+   is about, not a whole window with the empty part of it: the dashboard
+   on a tall window was half black. PNG, under 400 KB. They are in the
+   repository, and every clone carries them.
 7. **Remade when the page they show changes.** A commit that changes how
    the dashboard or a session page looks runs the command and commits the
    result with it. A picture that no longer matches the page is a defect.
@@ -46,29 +48,27 @@ to how they are made, are checked against this file.
 | a conversation | a short exchange about a made-up function, with a table, a code block and file paths that link |
 | files in `~/src/atlas` | `docs/design.md`, `docs/queue.md`, `client/upload.py`, `tests/test_retry.py`, a few lines each |
 | a goal | "Keep the test suite green until the release is cut" |
+| the terminal of `atlas` | a stand-in program: the last exchange of the conversation, a test run with two failures, and on a typed line one with six passes |
 | GitHub sources | the fake ones the tests already use (`acme`, `me`) |
 
 ## The pictures
 
 | file | what it shows | size |
 |---|---|---|
-| `dashboard.png` | the dashboard on a desktop: cards in each state, one row with two sessions of a folder | 1400 wide |
-| `session-web.png` | a session's web view: the conversation, the goal line, the message box | 1400 wide |
-| `dashboard-phone.png` | the dashboard on a phone | 824 wide (412 at ratio 2) |
-| `session-phone.png` | a session's web view on a phone | 824 wide (412 at ratio 2) |
-| `settings.png` | the cog: versions, harnesses with their beta marks | 1400 wide |
+| `harnesses.png` | the cog's Harnesses section: the agent programs, their switches and beta marks | that section, at most 1000 wide |
 
 ## The animations
 
-A still does not show that a sweep follows the finger, that a path is a
-link, or what selecting a passage offers. Six short animations do, made by
-the same command from the same fixture, under the same rules.
+A still does not show that a session has a web view and a terminal one tab
+apart, that a sweep follows the finger, that a path is a link, or what
+selecting a passage offers. Six short animations do, made by the same
+command from the same fixture, under the same rules.
 
 | file | what it shows | size |
 |---|---|---|
+| `modes-desktop.gif` | the README's first picture: the dashboard, a session opened to its web view, switched to its terminal tab, a line typed there and answered, and switched back | 900 wide |
 | `swipe-phone.gif` | a phone: a sweep across a session's web view brings the next session in under the finger, and it opens with its conversation there | 360 wide |
 | `scroll-phone.gif` | a phone: the dashboard, a tap on a card for its actions, the session opened and its conversation scrolled | 360 wide |
-| `scroll-desktop.gif` | a desktop browser: a card opened from the dashboard, the conversation scrolled, the cog opened | 900 wide |
 | `files-desktop.gif` | a path in an answer is a link: clicked, the file opens in the viewer in a window of its own, with the tree of its folder, and another file is picked from the tree | 900 wide |
 | `notes-conversation.gif` | notes on a conversation: a passage is selected and **Expand** chosen, another selected and a question asked of it, and both go to the agent as one message | 900 wide |
 | `notes-file.gif` | the same on a file: a passage selected and explained, another marked to fix, sent to the session that works in the folder | 900 wide |
@@ -84,18 +84,25 @@ the same command from the same fixture, under the same rules.
    colours, and 3 MB each. Only what changed between frames is stored.
 10. **No tool the repository does not carry.** There is no ffmpeg or
     ImageMagick to rely on: the frames are PNGs the browser wrote, and
-    `tests/gif.py` turns them into a GIF with the standard library alone.
+    `tests/gif.js` turns them into a GIF with what Node has alone.
 
-No picture of the terminal tab: in a headless browser at a phone's pixel
-ratio the terminal draws at the wrong scale (seen while testing), and a
-desktop one shows a stand-in program, which says nothing about roost.
+The terminal tab is shown on a desktop only: in a headless browser at a
+phone's pixel ratio the terminal draws at the wrong scale (seen while
+testing). What it shows is the real path -- a terminal service of the
+fixture's own in its scratch home, dtach, the relay -- with a stand-in
+program at the end of it, which says "stand-in agent" on its first line,
+prints a made-up screen and answers a typed line with a made-up test run.
+
+Still to add (asked for, not made yet): the dashboard on a phone, a sweep
+left and right across a row to pick between the sessions that share a
+folder.
 
 ## In the README
 
-One picture under the opening paragraphs (`dashboard.png`), and a
-"What it looks like" section after Quick start with the rest, the two
-phone pictures side by side, then the animations. Each has alt text saying
-what it shows.
+`modes-desktop.gif` under the opening paragraph; then the two phone
+animations side by side, the file and note animations, and the harnesses
+still. Quick start comes after the pictures. Each has alt text saying what
+it shows.
 
 ## Tests
 

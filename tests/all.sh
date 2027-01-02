@@ -18,10 +18,45 @@ BASE_T=${ROOST_TEST_TMP:-/tmp/roost-test-$(id -u)}
 # Each line says how long its harness took: the run is only worth having if
 # it is short enough to make before every deploy, and the harness that has
 # grown is then visible without timing them by hand.
+#
+# And each has a limit. A browser check that waited on a page with no limit
+# of its own sat for four and a half hours, and the run with it, saying
+# nothing: nobody looks at a run that is "still going". Past its limit a
+# harness is stopped with everything it started -- it runs in a process
+# group of its own for that -- and is a failure, marked TIME. The limits are
+# a little under twice what each takes on this machine; one that has grown
+# past that is worth knowing about too.
+limit_of() {
+  # ROOST_TEST_LIMIT=<seconds> for all of them: how the limit itself is tried.
+  [ -n "${ROOST_TEST_LIMIT:-}" ] && { echo "$ROOST_TEST_LIMIT"; return; }
+  case "$1" in
+    browser-high) echo 1200 ;;
+    browser-*)    echo 900 ;;
+    swipe-*|perf-*|hist-live|test|restart) echo 400 ;;
+    *)            echo 240 ;;
+  esac
+}
 t() {
   local label="$1" t0=$SECONDS; shift
-  local st=ok
-  "$@" > "/tmp/claude-1000/at-${label}.log" 2>&1 || st=FAIL
+  local st=ok lim pid dog
+  lim=$(limit_of "$label")
+  local log="/tmp/claude-1000/at-${label}.log"
+  rm -f "$OUT/timed.$label"
+  setsid "$@" > "$log" 2>&1 &
+  pid=$!
+  # "&&": the sleep is stopped when the harness ends in time, and a sleep
+  # that was stopped must not go on to call that a timeout.
+  ( sleep "$lim" && { : > "$OUT/timed.$label"
+    kill -TERM -- "-$pid" 2>/dev/null; sleep 5; kill -KILL -- "-$pid" 2>/dev/null; } ) > /dev/null 2>&1 &
+  dog=$!
+  wait "$pid" || st=FAIL
+  # The watchdog and the sleep it is in: not left behind for the limit's length.
+  pkill -P "$dog" 2>/dev/null; kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
+  if [ -e "$OUT/timed.$label" ]; then
+    st=TIME
+    echo "STOPPED: over its limit of ${lim}s" >> "$log"
+    rm -f "$OUT/timed.$label"
+  fi
   I=$((I + 1))
   printf '%-5s %-18s %4ds\n' "$st" "$label" $((SECONDS - t0)) > "$OUT/$LANE.$(printf %03d $I)"
 }
@@ -104,9 +139,9 @@ else
   ( rest_lane ) &
   wait
 fi
-cat "$OUT"/*
+cat "$OUT"/[0-9]*
 printf 'total %ds\n' "$SECONDS"
 RC=0
-grep -q '^FAIL' "$OUT"/* && RC=1
+grep -q -E '^(FAIL|TIME)' "$OUT"/[0-9]* && RC=1
 rm -rf "$OUT"
 exit $RC

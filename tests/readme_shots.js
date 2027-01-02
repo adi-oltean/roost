@@ -221,23 +221,31 @@ async function gif(b, frames, file, max) {
                   userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36" };
 
   // --- stills
-  let p = await page(b, DESK);
+  // The one still: the agent programs roost runs, from the cog. Cut to that
+  // section -- a picture of a whole window is mostly the window's empty part.
+  let p = await page(b, { viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
   await dash(p);
-  await still(p, "dashboard.png", 400);
   await p.click("#cog");
   await sleep(2500);
-  await still(p, "settings.png", 400);
-  await p.goto(BASE + "/t?name=atlas");
-  await sleep(4500);
-  await still(p, "session-web.png", 400);
-  await p.context().close();
-
-  p = await page(b, PHONE);
-  await dash(p);
-  await still(p, "dashboard-phone.png", 400);
-  await p.goto(BASE + "/t?name=atlas");
-  await sleep(4500);
-  await still(p, "session-phone.png", 400);
+  const clip = await p.evaluate(() => {
+    const h = [...document.querySelectorAll("h1,h2,h3,h4,b,strong,div,span")].find((e) => e.children.length === 0 && e.textContent.trim() === "Harnesses");
+    if (!h) return null;
+    h.scrollIntoView({ block: "start" });
+    const top = Math.max(0, h.getBoundingClientRect().top - 14);
+    let box = h.parentElement;
+    while (box.parentElement && box.getBoundingClientRect().height < 200) box = box.parentElement;
+    const r = box.getBoundingClientRect();
+    return { x: Math.max(0, r.left - 6), y: top, width: Math.min(innerWidth, r.width + 12), height: Math.min(innerHeight, r.bottom + 8) - top };
+  });
+  await note(p);
+  if (!clip) problems.push("the cog has no Harnesses section");
+  else {
+    const f = path.join(OUT, "harnesses.png");
+    await p.screenshot({ path: f, type: "png", clip });
+    const kb = Math.round(fs.statSync(f).size / 1024);
+    console.log("  harnesses.png  " + kb + " KB, " + Math.round(clip.width) + "x" + Math.round(clip.height));
+    if (kb > 400) problems.push("harnesses.png is " + kb + " KB, over 400");
+  }
   await p.context().close();
 
   // --- a phone: the sweep between sessions
@@ -292,28 +300,52 @@ async function gif(b, frames, file, max) {
   await gif(b, frames, "scroll-phone.gif", 3000);
   await p.context().close();
 
-  // --- a desktop browser: a card opened, the conversation scrolled, the cog
-  p = await page(b, { viewport: { width: 900, height: 600 }, deviceScaleFactor: 1 });
+  // --- the first thing in the README: the dashboard, a session's web view,
+  // and the same session's terminal one tab away -- typed into, and back
+  p = await page(b, { viewport: { width: 900, height: 520 }, deviceScaleFactor: 1 });
   await dash(p);
   frames = [];
-  await frame(frames, p, 90);
-  await p.locator(".sess", { hasText: "@atlas" }).first().click({ position: { x: 200, y: 20 } });
-  await settle(frames, p, 3, 90);
+  await frame(frames, p, 110);
+  const c0 = await p.locator(".sess", { hasText: "@atlas" }).first().boundingBox();
+  await moveTo(frames, p, Math.round(c0.x + 220), Math.round(c0.y + 22), 5);
+  await frame(frames, p, 30);
   await p.goto(BASE + "/t?name=atlas");
   await sleep(4000);
-  await frame(frames, p, 50);
-  await p.mouse.move(450, 330);
-  for (const dy of [-120, -120, -120, -120, -120, -120, -120, -120]) { await p.mouse.wheel(0, dy); await sleep(70); await frame(frames, p); }
-  await settle(frames, p, 2, 60);
-  for (const dy of [160, 160, 160, 160, 160, 160]) { await p.mouse.wheel(0, dy); await sleep(70); await frame(frames, p); }
-  await settle(frames, p, 2, 80);
-  await note(p);
-  await dash(p);
+  await finger(p, 670, 42);
+  await frame(frames, p, 130);
+  await clickOn(frames, p, "#tterm", 20);
+  await p.waitForFunction(() => {
+    const f = document.getElementById("term"), t = f && f.contentWindow && f.contentWindow.term;
+    if (!t) return false;
+    for (let i = 0; i < t.buffer.active.length; i++) if ((t.buffer.active.getLine(i).translateToString(true) || "").includes("stand-in agent")) return true;
+    return false;
+  }, null, { timeout: 20000 }).catch(() => problems.push("the terminal tab never showed the session's program"));
+  await sleep(600);
+  await frame(frames, p, 120);
+  const tr = await p.locator("#term").boundingBox();
+  await moveTo(frames, p, Math.round(tr.x + 200), Math.round(tr.y + tr.height - 120), 4);
+  await p.mouse.down(); await p.mouse.up();
+  const line = "run the tests again";
+  for (let i = 0; i < line.length; i += 4) { await p.keyboard.type(line.slice(i, i + 4)); await sleep(120); await frame(frames, p); }
   await frame(frames, p, 40);
-  await p.click("#cog");
-  await settle(frames, p, 6, 150);
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(() => {
+    const t = document.getElementById("term").contentWindow.term;
+    for (let i = 0; i < t.buffer.active.length; i++) if ((t.buffer.active.getLine(i).translateToString(true) || "").includes("6 passed")) return true;
+    return false;
+  }, null, { timeout: 10000 }).catch(() => problems.push("what was typed in the terminal tab did not reach the program"));
+  await sleep(300);
+  await frame(frames, p, 170);
+  seen.push(await p.evaluate(() => {
+    const t = document.getElementById("term").contentWindow.term, out = [];
+    for (let i = 0; i < t.buffer.active.length; i++) out.push(t.buffer.active.getLine(i).translateToString(true));
+    return out.join("\n");
+  }));
+  await clickOn(frames, p, "#thist", 20);
+  await finger(p, -1, -1);
+  await settle(frames, p, 4, 200);
   await note(p);
-  await gif(b, frames, "scroll-desktop.gif", 3000);
+  await gif(b, frames, "modes-desktop.gif", 3000);
   await p.context().close();
 
   // --- a desktop browser: a path in an answer is a link; the file opens in
@@ -413,8 +445,7 @@ async function gif(b, frames, file, max) {
     const re = new RegExp("(^|[^A-Za-z0-9_-])" + esc(w) + "($|[^A-Za-z0-9_-])");
     if (seen.some((t) => re.test(t))) problems.push("a page showed \u201c" + w + "\u201d, which is this machine's");
   }
-  for (const f of ["dashboard.png", "settings.png", "session-web.png", "dashboard-phone.png", "session-phone.png",
-                   "swipe-phone.gif", "scroll-phone.gif", "scroll-desktop.gif", "files-desktop.gif",
+  for (const f of ["harnesses.png", "modes-desktop.gif", "swipe-phone.gif", "scroll-phone.gif", "files-desktop.gif",
                    "notes-conversation.gif", "notes-file.gif"])
     if (!fs.existsSync(path.join(OUT, f))) problems.push(f + " was not written");
   console.log("  checked " + seen.length + " pages against " + FORBID.length + " names of this machine");

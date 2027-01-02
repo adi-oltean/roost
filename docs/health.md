@@ -87,7 +87,8 @@ Separately, in the same file:
 | a session's agent memory | over 2 GB | over 6 GB |
 
 The dashboard's cog shows one line -- the worst state and its number -- and
-opens to the table. The cog itself is tinted when anything is red, so it is
+opens to the table, below the agents and the switches: the measurements
+are a long list, and what the cog is opened for is above them. The cog itself is tinted when anything is red, so it is
 seen without opening it. Read when the cog is opened and with the
 dashboard's own refresh; never on a timer of its own.
 

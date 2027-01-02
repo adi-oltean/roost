@@ -43,10 +43,10 @@ const check = (label, got, want) => {
              before: r.right <= n.left + 1 && r.left >= h.right, right: n.left - r.right < 16 && r.right > hdr.left + hdr.width / 2,
              line: Math.abs((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) < 8, fits: document.documentElement.scrollWidth <= window.innerWidth };
   });
-  check("the header shows the build number (" + bld.text + ")", bld.shown && /^#[0-9][0-9-]*$/.test(bld.text));
+  check("the header shows the build number, and says that is what it is (" + bld.text + ")", bld.shown && /^build #[0-9][0-9-]*$/.test(bld.text));
   check("at the right, before the buttons, on their line, and the page no wider for it (" + JSON.stringify(bld) + ")",
         bld.before && bld.right && bld.line && bld.fits);
-  check("with the commit it is behind it", bld.title.startsWith("roost build " + bld.text));
+  check("with the commit it is behind it", bld.title.startsWith("roost " + bld.text));
   // the roost icon refreshes in place
   await p.evaluate(() => { window.__r = 0;
     const o = window.fetch; window.fetch = (...a) => { window.__r++; return o(...a); }; });
@@ -283,7 +283,10 @@ const check = (label, got, want) => {
     await p.click(stopSel);
     await p.click(stopSel);
     await p.waitForTimeout(T(400));
-    check("a pressed stop says so, is held and pulses, and the bar's other buttons are held", await bar(), "stopping…/true/true others held:true note:");
+    // Past three seconds the wait is counted beside it, as it should be: on
+    // the slow link this look comes that late, and that is not a failure.
+    check("a pressed stop says so, is held and pulses, and the bar's other buttons are held",
+          (await bar()).replace(/note:still working… \d+ s$/, "note:"), "stopping…/true/true others held:true note:");
     letGo();
     await p.waitForTimeout(T(700));
     check("a failure is said beside it, and the button is itself again", await bar(), "stop/false/false others held:false note:not stopped: the session would not stop");
@@ -323,7 +326,9 @@ const check = (label, got, want) => {
       return b.textContent + "/" + b.disabled + "/" + b.classList.contains("busy") + "/" + getComputedStyle(b).animationName
         + " other:" + o.disabled + " note:" + ((document.querySelector("#list .acts .still") || {}).textContent || "");
     });
-    check("a pressed fork says so, is held, and pulses; the other agent's button is held too", await during(), "forking…/true/true/actbusy other:true note:");
+    // (the count of the wait beside it, which the slow link reaches, is as it should be)
+    check("a pressed fork says so, is held, and pulses; the other agent's button is held too",
+          (await during()).replace(/note:still working… \d+ s$/, "note:"), "forking…/true/true/actbusy other:true note:");
     await p.click('#list .acts button.agent[data-agent="codex"]', { force: true, timeout: 1000 }).catch(() => {});
     await p.waitForTimeout(3600);
     check("a second press in the meantime asks for nothing more", forks, 1);
@@ -581,10 +586,43 @@ const check = (label, got, want) => {
   // server does with the request.
   check("a cog is the last thing in the header", await p.evaluate(() =>
     document.querySelector("#hdr").lastElementChild.id), "cog");
+  // The panel is there the moment the cog is pressed, with what the page
+  // has; what the server is asked for says it is loading, then that it
+  // could not be had, and fills in when it comes. It was the one word
+  // "checking…" until every answer was in -- for good, with a slow server.
+  let mgHold = null, mgFails = 1;
+  await p.route("**/api/manage**", async (route) => {
+    if (mgFails-- > 0) { await new Promise((r) => setTimeout(r, 1200)); return route.abort(); }
+    await new Promise((r) => { mgHold = r; });
+    await route.continue();
+  });
+  await p.click("#cog");
+  await p.waitForTimeout(300);
+  const cogNow = () => p.evaluate(() => ({
+    heads: [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(","),
+    claude: (document.querySelector('#manage .ag[data-agent="claude"] .ver') || {}).textContent || "",
+    switches: document.querySelectorAll('#manage [data-agent="harnesses"] input').length, device: !!document.getElementById("mgpre"),
+    all: document.getElementById("manage").textContent }));
+  let cn = await cogNow();
+  check("the cog's panel is drawn at once, before the server has answered: the harnesses' switches and this device's (" + cn.heads + ")",
+        cn.heads.startsWith("Claude Code,codex,Harnesses,This device") && cn.switches === 8 && cn.device && !cn.all.includes("checking"));
+  check("and what is still being asked for says so", cn.claude, "loading\u2026");
+  await p.waitForFunction(() => /could not load/.test((document.querySelector('#manage .ag[data-agent="claude"] .ver') || {}).textContent || ""),
+                          null, { timeout: T(6000) }).catch(() => {});
+  cn = await cogNow();
+  check("an answer that does not come is said, with the rest still there", cn.claude === "could not load \u2014 retrying" && cn.switches === 8);
+  for (let i = 0; i < 40 && !mgHold; i++) await p.waitForTimeout(250);
+  check("and it is asked for again", !!mgHold);
+  if (mgHold) mgHold();
+  await p.waitForFunction(() => /installed/.test((document.querySelector('#manage .ag[data-agent="claude"] .ver') || {}).textContent || ""),
+                          null, { timeout: T(8000) }).catch(() => {});
+  check("late, it fills in", (await cogNow()).claude.startsWith("installed 9.9.9"));
+  await p.unroute("**/api/manage**");
+  await p.click("#cog");
   await p.click("#cog");
   await p.waitForTimeout(T(2500));
-  check("it opens a panel: the server's health, both agents, then this device's own switch", await p.evaluate(() =>
-    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Health,Claude Code,codex,Harnesses,This device");
+  check("it opens a panel: both agents, the harnesses, this device's own switch, then the server's health", await p.evaluate(() =>
+    [...document.querySelectorAll("#manage .ag h2")].map((h) => h.textContent).join(",")), "Claude Code,codex,Harnesses,This device,Health");
   // Harnesses: the two there always were, on and fixed; the others switched
   // on here, and offered for a new session only once they are installed too.
   const hs = () => p.evaluate(() => [...document.querySelectorAll('#manage [data-agent="harnesses"] input')].map((c) =>
@@ -721,6 +759,32 @@ const check = (label, got, want) => {
   check("and keeps its place on the dashboard",
         await p.evaluate(() => [...document.querySelectorAll("#list .row")].findIndex((r) => r.dataset.name === "proj-two")),
         placeBefore);
+
+  // --- a document's own pictures are shown: a README's were alt text and tags
+  await p.screenshot({ path: DEMO + "/embedded-shot.png", type: "png" });
+  require("fs").writeFileSync(DEMO + "/pictured.md",
+    "# Pictured\n\n![the whole page](embedded-shot.png)\n\n<p>\n<img src=\"embedded-shot.png\" width=\"120\" alt=\"small one\">\n"
+    + "<img src=\"embedded-shot.png\" width=\"120\" alt=\"small two\">\n</p>\n\n![elsewhere](https://example.invalid/x.png)\n");
+  await p.goto(BASE + "/file?path=" + encodeURIComponent(DEMO + "/pictured.md"));
+  await p.waitForTimeout(T(1500));
+  // On a phone the tree, if it was left open, is the whole screen: the
+  // document is what is looked at here.
+  await p.evaluate(() => document.body.classList.remove("tree"));
+  // They load as they come into view; each is brought there, and waited for
+  // no longer than a slow link needs.
+  for (let i = 0; i < 3; i++) await p.evaluate((i) => { const im = document.querySelectorAll("main img")[i]; if (im) im.scrollIntoView(); }, i);
+  await p.waitForFunction(() => { const im = [...document.querySelectorAll("main img")]; return im.length > 0 && im.every((i) => i.complete && i.naturalWidth > 0); },
+                          null, { timeout: T(20000) }).catch(() => {});
+  const pics = await p.evaluate(() => {
+    const im = [...document.querySelectorAll("main img")];
+    const r = im.map((i) => i.getBoundingClientRect());
+    return { n: im.length, drawn: im.every((i) => i.naturalWidth > 0), fits: r.length > 0 && r[0].width <= document.querySelector("main").clientWidth,
+             small: r.length > 2 ? Math.round(r[1].width) : 0, row: r.length > 2 && Math.abs(r[1].top - r[2].top) < 2,
+             src: document.querySelector("main").textContent.includes("<img") };
+  });
+  check("a markdown file's pictures are drawn: three of them, none from elsewhere (" + JSON.stringify(pics) + ")", pics.n === 3 && pics.drawn);
+  check("the wide one within the page, the small ones at their width, side by side (" + JSON.stringify(pics) + ")",
+        pics.fits && pics.small === 120 && pics.row && !pics.src);
 
   // --- raw / rendered toggle on a json file
   await p.goto(BASE + "/file?path=" + encodeURIComponent(DEMO + "/d.json"));

@@ -122,6 +122,14 @@ Kept to:
   15 s. The file view's list of sessions says the same on a failure,
   where it read "no session is running".
 
+- **the cog's panel** (rules 6 to 8): drawn the moment the cog is pressed
+  with what the page has -- the harnesses' switches, this device's, the
+  versions from the last time it was open -- and each agent's line says
+  "loading…" until `api/manage` answers, "could not load — retrying" when
+  it does not, asked again after 2 s, 5 s, then every 15 s. Versions,
+  harnesses and health are asked for separately, so a slow one holds up
+  nothing else. It was the one word "checking…" until all three were in.
+
 Known not to keep to it:
 
 - **rule 9**: there is no such marker. The session page says "disconnected"

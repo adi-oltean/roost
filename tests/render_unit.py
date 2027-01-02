@@ -110,6 +110,25 @@ check("a path in backticks that is a file here is a link to it",
 check("and so is a markdown link to it", len(re.findall(r'<a href="file\?path=[^"]*NOTES\.md"[^>]*class="fileref', out)), 1)
 check("a name that is no file stays plain code", "<code>nosuch.md</code>" in out and "nosuch.md</code></a>" not in out)
 check("a credential is never linked, though it is there", "file?path" in md("`.env`", str(tmp)), False)
+# A picture the document embeds: a README's were its alt text behind a "!",
+# and its <img> tags printed as source.
+(tmp / "docs" / "shot a.gif").write_bytes(b"GIF89a")
+(tmp / "docs" / "shot.gif").write_bytes(b"GIF89a")
+(tmp / "docs" / "key.pem").write_text("k\n")
+src = "file?raw=1&amp;path=" + m._url_q(str(tmp / "docs" / "shot.gif"))
+out = md('![A "swipe" <b>](docs/shot.gif)', str(tmp))
+check("a picture that is a file here is shown", '<img src="%s"' % src in out and "![" not in out)
+check("with its alt text, escaped", 'alt="A &quot;swipe&quot; &lt;b&gt;"' in out)
+out = md('<p>\n<img src="docs/shot.gif" width="300" alt="one">\n<img src="docs/shot.gif" width="30em" onerror="alert(1)" alt="two">\n</p>', str(tmp))
+check("an <img> tag naming one is shown too, at its width", out.count('<img src="%s"' % src) == 2 and 'width="300"' in out)
+check("with nothing of the tag but its picture, alt and a numeric width",
+      "onerror" not in out and "30em" not in out and "&lt;p&gt;" not in out and "&lt;img" not in out)
+check("and a row of them stays a row", "<br>" in out, False)
+out = md('![x](https://e.com/a.png) <img src="https://e.com/a.png" alt="y">', str(tmp))
+check("a picture somewhere else is never fetched: it stays a link, and the tag stays text",
+      "<img" not in out and 'href="https://e.com/a.png"' in out and "&lt;img" in out)
+check("nor is a file that is no picture, or one that is not there",
+      "<img" in md("![k](docs/key.pem) ![n](docs/none.gif) ![d](docs/NOTES.md)", str(tmp)), False)
 check("file_ref: absolute, relative to the folder, and with a #fragment",
       [bool(m.file_ref(t, str(tmp))) for t in (str(tmp / "docs" / "NOTES.md"), "docs/NOTES.md", "docs/NOTES.md#top")],
       [True, True, True])
@@ -201,6 +220,24 @@ for size, mask in ((64, False), (192, False), (512, True)):
     check("%dpx%s: a valid PNG of that size, every chunk's checksum right" % (size, " maskable" if mask else ""),
           (good, w, h, chunks[0], chunks[-1], len(px) > size * size), (True, size, size, b"IHDR", b"IEND", True))
 check("drawn once per size, then kept", m.icon_png(64) is m.icon_png(64) or m.icon_png(64) == m.icon_png(64))
+
+print("the build, in the dashboard's header")
+# A bare "#412" did not say what it counted. It says "build", and where the
+# code is a GitHub checkout it is a link to the commit it is.
+real = m.git_repo
+m.git_repo = lambda f: ("someone/some-repo", "0" * 40, Path("/"), True)
+chip = m._build_chip_made()
+m.git_repo = real
+check("it says it is a build", re.search(r'id="build"[^>]*>build #[0-9][0-9-]*<', chip) is not None)
+sha = m.subprocess.run(["git", "-C", str(Path(m.__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+if re.fullmatch(r"[0-9a-f]{40}", sha):
+    check("in a checkout it is a link to the commit the code is at",
+          '<a id="build" href="https://github.com/someone/some-repo/commit/%s" target="_blank"' % sha in chip)
+else:
+    check("with no commit to name it is not a link", chip.startswith('<span id="build"'))
+m.git_repo = lambda f: ("", "", None, False)
+check("nor where the code is no GitHub checkout", m._build_chip_made().startswith('<span id="build" title="roost build #'))
+m.git_repo = real
 
 print("\n%s" % ("all checks passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)
