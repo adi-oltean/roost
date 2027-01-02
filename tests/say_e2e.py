@@ -422,6 +422,27 @@ def main():
         check("and is kept as a message of yours to that session",
               said2[-1:] and said2[-1].get("text") == note, said2[-1:])
 
+        # --- A message one session proposed for another, sent with the
+        # button beside it (docs/tell.md): through this same route, so with
+        # every check above, and marked as a forward is.
+        tell = "Please review the retry change.\nIt is in client/upload.py."
+        mark2 = len(LOG2.read_bytes()) if LOG2.exists() else 0
+        st, j = post("/api/say?name=%s&from=%s" % (NAME2, NAME), json.dumps({"text": tell}).encode())
+        time.sleep(2.5)
+        typed = (LOG2.read_bytes() if LOG2.exists() else b"")[mark2:]
+        want = ("[forwarded by @%s] %s" % (NAME, tell)).replace("\n", "\r").encode()
+        check("a message proposed by one session reaches the other marked as its, as one paste and one Enter",
+              st == 200 and typed == b"\x1b[200~" + want + b"\x1b[201~\r", (st, j, typed[:200]))
+        check("and the other then owes its answer there: its page offers the reply",
+              get("/api/slots?owner=" + NAME2).get("reply"), NAME)
+        mark2 = len(LOG2.read_bytes()) if LOG2.exists() else 0
+        bad = [post("/api/say?name=%s&from=%s" % (NAME2, f), json.dumps({"text": "x"}).encode())[0]
+               for f in (NAME2, "nosuch", "a%20b")]
+        st, j = post("/api/say?name=%s&from=%s" % (PLAIN, NAME), json.dumps({"text": "ls"}).encode())
+        time.sleep(1.0)
+        check("from itself, from no session, or to a plain shell: refused, and nothing is typed",
+              (bad, st, (LOG2.read_bytes() if LOG2.exists() else b"")[mark2:]), ([400, 400, 400], 400, b""))
+
         # --- A codex split screen. "<name>-side" is the side chat's page,
         # on the same terminal; a message from it is typed only when the
         # side's panel is known to have the keyboard.

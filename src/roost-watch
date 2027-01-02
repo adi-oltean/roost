@@ -160,19 +160,63 @@ def main(argv):
     if rec["event"] == "SessionStart" and rec.get("name"):
         text = brief(rec["name"])
         if text:
+            briefed(rec["name"], text, mark=True)
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "SessionStart", "additionalContext": text}}))
+    # And once more to a session that is already running when the brief
+    # changes -- a new line in it, a session started before there was one --
+    # with the result of its next tool call. A session reads only its own
+    # folder, so it cannot be pointed at a file of roost's, and its owner is
+    # not going to type the brief into forty sessions. Claude Code and codex
+    # both take context from this event; no other harness is sent any.
+    elif rec["event"] == "PostToolUse" and rec.get("name"):
+        text = brief(rec["name"], running=True)
+        if text and not briefed(rec["name"], text) and briefed(rec["name"], text, mark=True):
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse", "additionalContext": text}}))
     return 0
 
 
-def brief(name):
+def briefed(name, text, mark=False):
+    """Has this session been told this brief? One small file a session, holding
+    the brief's digest: read on every tool call, so it is one read of a few
+    bytes. With mark, write it -- True only if it was written, since a brief
+    that cannot be marked as told would be told again with every tool call."""
+    import hashlib
+    # The same for a session told at its start and one told while running.
+    digest = hashlib.sha256(text.replace(RUNNING_NOTE, "").encode()).hexdigest()[:16]
+    f = LOG.parent / "briefed" / name
+    if not mark:
+        try:
+            return f.read_text().strip() == digest
+        except OSError:
+            return False
+    try:
+        f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        f.write_text(digest + "\n")
+        return True
+    except OSError:
+        return False
+
+
+RUNNING_NOTE = "A note from roost, which this session runs under, for later use -- nothing to do about it now.\n"
+
+
+def brief(name, running=False):
     """What a session started by roost is told as it starts (docs/brief.md):
     a few lines, since every session pays for them in every turn. "" for a
-    name that is no session's."""
+    name that is no session's. With running, what one already at work is
+    told with a tool's result: the same, said to be a note -- and "" for a
+    harness that is not known to take context there."""
+    import re
     try:
         cmd = (Path(os.path.expanduser("~")) / ".dtach" / (name + ".cmd")).read_text()
     except OSError:
         return ""
+    if running:
+        if not re.search(r"(^|&&|;|\|\|)\s*(codex|claude)(?![\w.-])", cmd):
+            return ""
+        return RUNNING_NOTE + brief(name)
     lines = ["This session runs under roost, a web dashboard its owner uses from a phone or a browser. "
              "Here it is @%s." % name,
              "A file path in an answer becomes a link there: write it relative to the working folder, or in full."]
@@ -183,6 +227,13 @@ def brief(name):
         lines.append("When you propose a goal for this session, put it on a line of its own that begins "
                      "`/goal ` followed by the goal's whole text: the web view shows a \"Set goal\" button "
                      "beside it, and the owner sets it with one tap.")
+    # For every harness: the button is the page's, and sends through the
+    # page. An agent cannot message another by writing this -- it offers
+    # the words, and its owner sends them (docs/tell.md).
+    lines.append("To propose a message for another session -- handing work over, or answering the one "
+                 "that sent you work -- write a code block whose first line is `/tell @<session>` with "
+                 "the message under it: the web view shows a \"Send to @<session>\" button, and the "
+                 "owner sends it with one tap. Nothing is sent until then.")
     return "\n".join(lines)
 
 

@@ -13,21 +13,7 @@ const problems = [];
 
 // What the dashboard is told of each card: the server's own rows, with the
 // state a stopped stand-in cannot have put in.
-const STATE = {
-  "atlas": { state: "claude", cc: "busy", href: "t?name=atlas", model: "opus",
-             snip: "Working on the cold-cache case now: the test will warm the cache itself and then measure." },
-  "term:atlas-cx": { state: "running", cc: "idle", snip: "Reviewed the retry schedule: no objections." },
-  "orbit": { state: "claude", cc: "waiting", href: "t?name=orbit", model: "sonnet",
-             snip: "May I add a notification for it? It needs the mail settings, which I should not change without asking." },
-  "term:orbit-gk": { state: "running", cc: "busy", snip: "Reading the scheduler's tests." },
-  "term:quill": { state: "running", cc: "watching",
-                  snip: "Running it now over the 2,400 sample documents; it takes about twenty minutes." },
-};
-const ASK = {
-  atlas: { kind: "claude", state: "working", command: null, text: "" },
-  orbit: { kind: "claude", state: "waiting", command: null, text: "Claude Code is asking a question in the terminal" },
-  quill: { kind: "codex", state: "working", watching: true, command: null, text: "" },
-};
+const { STATE, ASK } = require("./readme_fixture.js");
 
 async function page(b, opts, init) {
   const ctx = await b.newContext(opts);

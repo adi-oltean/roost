@@ -165,7 +165,10 @@ TTYD_PID=$!
 python3 tests/fwd.py "$SOCK" "$PORT" > "$S/fwd.log" 2>&1 &
 FWD=$!
 sleep 1
-PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" OUT="$REPO/docs/img" FORBID="$FORBID" DESIGN="$S/h/src/atlas/docs/design.md" node tests/readme_shots.js
+# SHOTS_JS, SHOTS_OUT: the same instance, driven by another script into
+# another folder -- tests/demo_build.sh makes the demo site from it.
+PW_PATH="$PW" BASE="http://127.0.0.1:$PORT" OUT="${SHOTS_OUT:-$REPO/docs/img}" FORBID="$FORBID" FIXHOME="$S/h" \
+  DESIGN="$S/h/src/atlas/docs/design.md" node "${SHOTS_JS:-tests/readme_shots.js}"
 RC=$?
 kill "$FWD" "$TTYD_PID" 2>/dev/null
 for pid in $(pgrep -x -f "python3 server.py"); do
@@ -176,5 +179,5 @@ for d in /proc/[0-9]*; do
   grep -qz "^HOME=$S/h\$" "$d/environ" 2>/dev/null && kill "${d#/proc/}" 2>/dev/null
 done
 rm -f "$SOCK"
-[ $RC = 0 ] && echo "readme pictures: written to docs/img" || { echo "readme pictures: FAILED"; tail -n 5 "$S/srv.log"; }
+[ $RC = 0 ] && echo "written to ${SHOTS_OUT:-docs/img}" || { echo "FAILED"; tail -n 5 "$S/srv.log"; }
 exit $RC

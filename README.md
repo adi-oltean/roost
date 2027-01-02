@@ -8,6 +8,10 @@ roost puts them behind one page in any browser. Remote access is built in and
 the page is designed for a phone first, so the work keeps moving whether you
 are at your PC or away from it.
 
+**[Try the demo →](https://adi-oltean.github.io/roost/)** In your browser,
+nothing to install: made-up sessions to open, read, swipe and type into.
+Nothing runs behind it.
+
 ![Animation: the dashboard with a card per session; one is opened to its conversation, then switched to its terminal tab, a line is typed there and answered, and it is switched back](docs/img/modes-desktop.gif)
 
 ## Why

@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>terminal — roost demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0e0e11; color: #d8d8dc; }
+  pre { margin: 0; padding: 10px 12px; font: 13px/1.35 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+        white-space: pre-wrap; word-break: break-word; min-height: 100%; box-sizing: border-box; outline: none; }
+  .dim { color: #7d7d86; } .g { color: #4eb54e; } .r { color: #e05252; } .c { color: #35c5c5; font-weight: 700; }
+  .cur { background: #d8d8dc; color: #0e0e11; }
+</style>
+<pre id="scr" tabindex="0"></pre>
+<script>
+// The demo's terminal tab (docs/demo.md): not a terminal. On a real roost
+// this frame is the session's own terminal; here it is a page that shows
+// what the made-up session's program printed and answers a typed line the
+// way that stand-in program does.
+const scr = document.getElementById("scr");
+const name = new URLSearchParams(location.search).get("arg") || "session";
+const HEAD = '<span class="dim"> stand-in agent \u00b7 ~/src/' + name.replace(/[^A-Za-z0-9_-]/g, "") + ' \u00b7 roost demo: not a real terminal</span>\n\n'
+  + '<span class="c">&gt;</span> Keep going until they all pass.\n\n'
+  + '<span class="g">\u25cf</span> Working on the cold-cache case now: the test will warm\n  the cache itself and then measure.\n\n'
+  + '  <span class="dim">$ pytest tests/test_retry.py -q</span>\n  ....<span class="r">FF</span>  4 passed, <span class="r">2 failed</span>\n\n';
+const ANSWER = '\n<span class="g">\u25cf</span> Running them with the cache warmed first.\n\n'
+  + '  <span class="dim">$ pytest tests/test_retry.py -q</span>\n  ......  <span class="g">6 passed</span> in 1.42s\n\n';
+let out = HEAD, line = "";
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const draw = () => { scr.innerHTML = out + '<span class="c">&gt;</span> ' + esc(line) + '<span class="cur"> </span>'; scrollTo(0, document.body.scrollHeight); };
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Enter") { out += '<span class="c">&gt;</span> ' + esc(line) + "\n" + (line.trim() ? ANSWER : ""); line = ""; }
+  else if (e.key === "Backspace") line = line.slice(0, -1);
+  else if (e.key.length === 1) line += e.key;
+  else return;
+  e.preventDefault();
+  draw();
+});
+addEventListener("click", () => scr.focus());
+draw();
+</script>

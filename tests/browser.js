@@ -1549,6 +1549,102 @@ const check = (label, got, want) => {
     [...document.querySelectorAll("#hist .e.user.pending")].some((e) => e.textContent.includes("why drag?"))));
   await sess.evaluate(() => { const f = document.getElementById("cmtfixture"); if (f) f.remove(); });
 
+  // A message the agent proposes for another session (docs/tell.md): a
+  // block beginning "/tell @name" gets a button that sends it there, as
+  // this session's, when its owner presses it -- and not before.
+  await sess.evaluate(() => {
+    const mk = (cls, id, inner) => { const d = document.createElement("details"); d.className = "e " + cls; d.open = true; d.id = id;
+      d.innerHTML = '<summary></summary><div class="md">' + inner + "</div>"; document.getElementById("hist").appendChild(d); return d; };
+    mk("asst", "tellfix", '<p>Done. The reviewer should look at it:</p><pre class="code">/tell @reviewer\nPlease review the retry change.\nIt is in client/upload.py.</pre>'
+      + "<p>/tell @other one line for the other</p><p>and /tell @nobody in the middle of a sentence is not one</p>").scrollIntoView({ block: "center" });
+    mk("user", "tellmine", '<pre class="code">/tell @reviewer\nmy own words are not an offer</pre>');
+    tellOffers();
+  });
+  const tellBtns = () => sess.evaluate(() => [...document.querySelectorAll("#hist .telloffer")].map((w) =>
+    (w.closest(".e").id) + ":" + w.querySelector("button").textContent + "/" + w.querySelector("button").disabled + "/"
+    + w.querySelector("button").classList.contains("busy") + "/" + getComputedStyle(w.querySelector("button")).animationName
+    + " note:" + w.querySelector(".gonote").textContent));
+  check("a block that begins /tell @name in an answer gets a button to send it, and a line of its own does; nothing else",
+        JSON.stringify(await tellBtns()), JSON.stringify(["tellfix:Send to @reviewer/false/false/none note:", "tellfix:Send to @other/false/false/none note:"]));
+  const told = [];
+  let tellGo, tellAnswer = { result: "sent" };
+  const tellRoute = async (route) => {
+    const u = new URL(route.request().url());
+    told.push({ to: u.searchParams.get("name"), from: u.searchParams.get("from"), text: JSON.parse(route.request().postData() || "{}").text });
+    await new Promise((r) => { tellGo = r; });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(tellAnswer) });
+  };
+  await sess.route("**/api/say?**", tellRoute);
+  const nSaidTell = said.length;
+  await sess.click("#tellfix .telloffer button");
+  await sess.waitForTimeout(400);
+  check("nothing was sent until it was pressed; pressed, it says so, is held and pulses", (await tellBtns())[0], "tellfix:sending…/true/true/goalbusy note:");
+  check("what goes is the block's message, whole, to the session named, as this one's",
+        JSON.stringify(told), JSON.stringify([{ to: "reviewer", from: await sess.evaluate(() => NAME), text: "Please review the retry change.\nIt is in client/upload.py." }]));
+  tellGo();
+  await sess.waitForTimeout(T(500));
+  check("sent, it says where, and offers to send again", (await tellBtns())[0], "tellfix:Send again to @reviewer/false/false/none note:sent to @reviewer");
+  tellAnswer = { error: "@other is waiting on a question in the terminal: answer it there first, then send" };
+  await sess.click("#tellfix p .telloffer button");
+  for (let i = 0; i < 20 && told.length < 2; i++) await sess.waitForTimeout(100);
+  tellGo();
+  await sess.waitForTimeout(T(500));
+  check("a refusal is said beside it, in the server's words, and the button is given back", (await tellBtns())[1],
+        "tellfix:Send to @other/false/false/none note:not sent: @other is waiting on a question in the terminal: answer it there first, then send");
+  check("and none of it went as a message to this session", said.length, nSaidTell);
+  await sess.unroute("**/api/say?**", tellRoute);
+  await sess.evaluate(() => { for (const id of ["tellfix", "tellmine"]) { const f = document.getElementById(id); if (f) f.remove(); } });
+
+  // A passage, forwarded: the box a note is written in has a list of the
+  // other sessions at its foot. Left alone, the note is this session's as
+  // before; with one chosen, the passage goes there instead, as this
+  // session's, when the notes are sent.
+  const peersRoute = (route) => route.fulfill({ status: 200, contentType: "application/json",
+    body: JSON.stringify([{ kind: "claude", name: "reviewer" }, { kind: "codex", name: "other" }, { kind: "claude", name: "demo" }]) });
+  await sess.route("**/api/peers", peersRoute);
+  await sess.evaluate(async () => {
+    await loadPeers();
+    const d = document.createElement("details");
+    d.className = "e asst"; d.open = true; d.id = "cmtfixture";
+    d.innerHTML = '<summary></summary><div class="md"><p id="cp1">The orbit decays because of drag.</p><p id="cp2">We pick 500 km for margin.</p></div>';
+    document.getElementById("hist").appendChild(d);
+    d.scrollIntoView({ block: "center" });
+  });
+  const fwdPosts = [];
+  const fwdRoute = async (route) => {
+    const u = new URL(route.request().url());
+    fwdPosts.push({ to: u.searchParams.get("name"), from: u.searchParams.get("from"), text: JSON.parse(route.request().postData() || "{}").text });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: "sent" }) });
+  };
+  await sess.route("**/api/say?**", fwdRoute);
+  if (await select("cp1")) await act("explain");
+  check("the note box offers the other sessions at its foot, none chosen", await sess.evaluate(() => {
+    const s = document.getElementById("cmtfwd");
+    return [...s.options].map((o) => o.value).join(",") + "|" + s.value; }), ",reviewer,other|");
+  await sess.selectOption("#cmtfwd", "reviewer");
+  await sess.fill("#cmttext", "does this hold at 300 km?");
+  await sess.click("#cmtadd");
+  await sess.waitForTimeout(T(200));
+  if (await select("cp2")) await act("ask");
+  await sess.fill("#cmttext", "why 500?");
+  await sess.click("#cmtadd");
+  await sess.waitForTimeout(T(200));
+  check("a note bound for another session says where", await sess.evaluate(() =>
+    [...document.querySelectorAll("#cmtlist .cmt .tag")].map((t) => t.textContent).join("|")), "Explain \u2192 @reviewer|Ask");
+  await sess.click("#cmtsend");
+  await sess.waitForTimeout(T(1500));
+  const here = await sess.evaluate(() => NAME);
+  const toRev = fwdPosts.find((x) => x.to === "reviewer") || {}, toHere = fwdPosts.find((x) => x.to === here) || {};
+  check("sent, the passage goes whole to the session chosen, as this one's, with the note",
+        JSON.stringify([toRev.from, toRev.text]),
+        JSON.stringify([here, "From the conversation in @" + here + ":\n\nExplain this: \u201cThe orbit decays because of drag.\u201d\n   does this hold at 300 km?"]));
+  check("and the note with nothing chosen goes to this session as before, alone",
+        [fwdPosts.length, toHere.from, (toHere.text || "").includes("why 500?"), (toHere.text || "").includes("300 km")].join(), "2,,true,false");
+  check("both are gone from the margin", await sess.locator("#cmtlist .cmt").count(), 0);
+  await sess.unroute("**/api/say?**", fwdRoute);
+  await sess.unroute("**/api/peers", peersRoute);
+  await sess.evaluate(() => { const f = document.getElementById("cmtfixture"); if (f) f.remove(); });
+
   // Up in an empty box brings back what was sent, to fix a typo and send
   // again; down comes forward, and past the newest empties the box.
   for (const t of ["the frist message", "the second one"]) {

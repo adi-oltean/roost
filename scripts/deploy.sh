@@ -47,14 +47,23 @@ for _ in 1 2 3 4 5; do
     U="http://roost"
     C() { curl -s --unix-socket "$HOME/.roost/roost.sock" -H "Tailscale-User-Login: $LOGIN" \
                -H "X-Forwarded-Host: $HOST:8444" "$@"; }
-    code=$(C -o /dev/null -w '%{http_code}' --max-time 45 "$U/")
+    # Tried again here too: one try, right after a restart, came back 000
+    # with the server still reading its conversations, and the deploy then
+    # said "dashboard: 000" over a server that was fine a minute later.
+    for _ in 1 2 3 4 5; do
+      code=$(C -o /dev/null -w '%{http_code}' --max-time 45 "$U/")
+      [ "$code" = 200 ] && break
+      sleep 3
+    done
     break
   fi
   sleep 2
 done
 echo "dashboard: $code"
-cards=$(C --max-time 15 "$U/api/status" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d), "cards,", sum(1 for s in d if s["rc"]), "with remote control")')
-echo "status: $cards"
+[ "$code" = 200 ] || { echo "FAIL: the dashboard does not answer"; exit 1; }
+cards=$(C --max-time 60 "$U/api/status" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d), "cards,", sum(1 for s in d if s["rc"]), "with remote control")' 2>/dev/null)
+echo "status: ${cards:-no answer}"
+[ -n "$cards" ] || { echo "FAIL: the status listing does not answer"; exit 1; }
 code=$(C -o /dev/null -w '%{http_code}' --max-time 15 "$U/file?tree=1")
 echo "files view: $code"
 [ "$code" = 200 ] || exit 1

@@ -184,7 +184,9 @@ check("as a session roost started begins, it is told what roost is: as context, 
       (rc, err, evname, keys), (0, "", "SessionStart", ["hookSpecificOutput"]))
 check("who it is there, and that a path is a link", ("@work-cx" in text, "link" in text), (True, True))
 check("a codex session is told how to offer a goal: a line of its own beginning /goal", "`/goal `" in text and "Set goal" in text)
-check("in a few lines: every session pays for them", len(text) < 700 and text.count("\n") <= 3)
+check("in a few lines: every session pays for them", len(text) < 1000 and text.count("\n") <= 4)
+check("and how to offer a message for another session: a block beginning /tell @name, sent by its owner",
+      ("`/tell @<session>`" in text, "Send to" in text, "/tell" in told("work-gm")[3]), (True, True, True))
 check("a Claude Code session is told the same: it has a goal of its own, and a goal line", ("@work2" in told("work2")[3], "`/goal `" in told("work2")[3]), (True, True))
 check("a harness with no goal line is told the rest without it, though it works in a folder called codex",
       ("@work-gm" in told("work-gm")[3], "/goal" in told("work-gm")[3]), (True, False))
@@ -192,6 +194,33 @@ check("the start is still written down", json.loads(ev.read_text().splitlines()[
 check("a session roost did not start is told nothing", [told(None)[3:], told("no-such-card")[3:], told("../x")[3:]], [("", [])] * 3)
 rc, out, err = run(WATCH, stdin=json.dumps(dict(json.loads(start), hook_event_name="PreToolUse")), home=home, env={"ROOST_NAME": "work-cx"})
 check("and at no other moment does it say anything", (rc, out), (0, ""))
+# A session already running is told with its next tool result, once: it
+# reads only its own folder and cannot be pointed at a file of roost's.
+post = json.dumps(dict(json.loads(start), hook_event_name="PostToolUse", tool_name="Bash"))
+
+
+def after(name):
+    rc, out, err = run(WATCH, stdin=post, home=home, env={"ROOST_NAME": name})
+    h = (json.loads(out) if out else {}).get("hookSpecificOutput") or {}
+    return rc, h.get("hookEventName", ""), h.get("additionalContext") or ""
+
+
+check("a session told at its start is not told again with a tool's result", after("work-cx"), (0, "", ""))
+(home / ".roost" / "briefed" / "work-cx").write_text("an older brief's digest\n")
+rc, evname, text2 = after("work-cx")
+check("one told an older brief -- or never -- is told the present one with its next tool result, as that event's context",
+      (rc, evname, text2.endswith(text), "nothing to do about it now" in text2), (0, "PostToolUse", True, True))
+check("once: the tool call after that says nothing", after("work-cx"), (0, "", ""))
+(home / ".roost" / "briefed" / "work2").unlink()
+check("a Claude Code session the same", (after("work2")[1], after("work2")[1]), ("PostToolUse", ""))
+(home / ".roost" / "briefed" / "work-gm").unlink()
+check("another harness is not known to take context there, and is sent none", after("work-gm"), (0, "", ""))
+check("nor a session roost did not start", run(WATCH, stdin=post, home=home)[1], "")
+# It cannot be marked as told: then it is not told, rather than with every tool call.
+(home / ".roost" / "briefed" / "work-cx").unlink()
+os.chmod(home / ".roost" / "briefed", 0o500)
+check("where it cannot be written down that it was told, it is not told at all", after("work-cx"), (0, "", ""))
+os.chmod(home / ".roost" / "briefed", 0o700)
 rc, out, err = run(WATCH, ["--brief", "work-cx"], home=home)
 check("--brief shows a person what a session would be told", (rc, "@work-cx" in out), (0, True))
 ro = Path(tempfile.mkdtemp(prefix="roost-hooks-"))

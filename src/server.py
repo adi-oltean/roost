@@ -12721,6 +12721,11 @@ __SCROLLCSS__
              border-radius: 8px; padding: .4rem .5rem; }
   #cmttext:focus { outline: none; border-color: var(--c-accent); }
   .cmtrow { display: flex; gap: .4rem; justify-content: flex-end; margin-top: .35rem; }
+  /* Where the passage goes, if not to this session: at the foot of the box,
+     and quiet until something is chosen in it. */
+  #cmtfwd { flex: 1 1 auto; min-width: 0; margin-right: auto; padding: .3rem .35rem; font: inherit; font-size: .75rem;
+            color: var(--c-muted); background: transparent; border: 1px solid var(--c-line-strong); border-radius: 6px; }
+  #cmtfwd.set { color: inherit; border-color: #7aa7ff; }
   #cmtadd, #cmtsend { background: var(--c-accent); color: #0b1a2a; border: 0; }
   .toast { position: fixed; right: 12px; bottom: 12px; z-index: 70;
            padding: .35rem .7rem; border-radius: 8px; background: #26262c;
@@ -13068,7 +13073,9 @@ __SCROLLCSS__
     <div id="cmtq"></div>
     <textarea id="cmttext" rows="2" spellcheck="true" placeholder="your question"
               aria-label="a note on the selected text"></textarea>
-    <div class="cmtrow"><button id="cmtcancel" type="button">Cancel</button>
+    <div class="cmtrow"><select id="cmtfwd" aria-label="forward this passage to another session">
+        <option value="">Forward to… (this session, unless chosen)</option></select>
+      <button id="cmtcancel" type="button">Cancel</button>
       <button id="cmtadd" type="button">Add</button></div>
   </div>
   <div id="cmtlist"></div>
@@ -13450,6 +13457,7 @@ async function tick(force) {
     showPending();     // at once, so they do not blink out
     settlePending();   // then against what the transcript recorded
     goalOffers();      // a goal the agent proposes gets its Set goal button
+    tellOffers();      // and a message it proposes for another session, its Send button
     // First load lands on the tail; remember where that window starts so
     // every later poll asks for the same anchor onwards.
     lastTotal = j.total || 0;
@@ -14778,6 +14786,73 @@ function goalOffers() {
     if (el.tagName === "PRE") el.after(wrap); else el.append(" ", wrap);
   }
 }
+// A message the agent proposes for another session, sent in one tap
+// (docs/tell.md). "Tell the reviewer that …" at the end of an answer had to
+// be copied, the other session opened, and the words pasted there. Written
+// as a block that begins "/tell @name", it gets a button beside it that
+// sends what the block says, to that session, as this one's. Nothing goes
+// until it is pressed. In the agent's answers only: not in the owner's own
+// messages, nor in such a message as it arrives in the other session.
+const TELL_WORDS = /^\\/tell\\s+@([A-Za-z0-9_-]{1,64})\\s+(\\S[\\s\\S]*)$/;
+let tellSent = {};
+try { tellSent = JSON.parse(sessionStorage.getItem("roost.told." + NAME) || "{}") || {}; } catch (e) {}
+function tellOffers() {
+  const textOf = (el) => {
+    const c = el.cloneNode(true);
+    c.querySelectorAll("button, .goaloffer").forEach((b) => b.remove());
+    return c.textContent.trim();
+  };
+  for (const el of hist.querySelectorAll(".e.asst .md pre, .e.asst .md p")) {
+    if (el.dataset.tell || el.closest("[data-tell]") || el.closest(".user")) continue;
+    const m = TELL_WORDS.exec(textOf(el));
+    if (!m || m[1] === NAME) continue;
+    el.dataset.tell = "1";
+    const to = m[1], msg = m[2].trim(), key = to + ":" + msg.length + ":" + msg.slice(0, 80);
+    const wrap = document.createElement("span");
+    wrap.className = "goaloffer telloffer";
+    const b = document.createElement("button");
+    b.type = "button";
+    const label = () => (tellSent[key] ? "Send again to @" : "Send to @") + to;
+    b.textContent = label();
+    b.title = "send this to @" + to + ": " + msg.slice(0, 200);
+    const note = document.createElement("span");
+    note.className = "gonote";
+    if (tellSent[key]) note.textContent = "sent " + tellSent[key];
+    b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); tellTake(to, msg, key, b, note, label); };
+    wrap.append(b, note);
+    if (el.tagName === "PRE") el.after(wrap); else el.append(" ", wrap);
+  }
+}
+async function tellTake(to, msg, key, b, note, label) {
+  b.disabled = true; b.classList.add("busy"); b.textContent = "sending\\u2026";
+  note.textContent = ""; note.classList.remove("bad");
+  const stop = new AbortController(), give = setTimeout(() => stop.abort(), 60000);
+  const t0 = Date.now();
+  const still = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    if (s >= 3) note.textContent = s < 15 ? "still sending\\u2026 " + s + " s" : "roost is not answering \\u2014 still trying";
+  }, 1000);
+  let err = "";
+  try {
+    const j = await (await fetch("api/say?name=" + encodeURIComponent(to) + "&from=" + encodeURIComponent(NAME), {
+      method: "POST", headers: { "content-type": "application/json" }, signal: stop.signal,
+      body: JSON.stringify({ text: msg, images: [] }) })).json();
+    err = j.error || "";
+  } catch (e) { err = e && e.name === "AbortError" ? "roost did not answer in a minute" : String(e); }
+  clearTimeout(give); clearInterval(still);
+  b.disabled = false; b.classList.remove("busy");
+  if (err) {
+    b.textContent = label();
+    note.textContent = "not sent: " + err; note.classList.add("bad");
+    return;
+  }
+  const d = new Date();
+  tellSent[key] = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  try { sessionStorage.setItem("roost.told." + NAME, JSON.stringify(tellSent)); } catch (e) {}
+  b.textContent = label();
+  note.textContent = "sent to @" + to;
+  if (typeof refreshSlots === "function") refreshSlots();
+}
 async function goalTake(text, b, note) {
   const say = async (t) => {
     try {
@@ -14971,6 +15046,11 @@ const cmtQ = document.getElementById("cmtq"), cmtText = document.getElementById(
 const cmtKindEl = document.getElementById("cmtkind");
 const cmtList = document.getElementById("cmtlist"), cmtFoot = document.getElementById("cmtfoot");
 const cmtSendBtn = document.getElementById("cmtsend"), cmtBar = document.getElementById("cmtbar");
+// A passage can go to another session instead: chosen at the foot of the
+// box, and not used unless something is chosen there. What this session
+// said -- or what its owner told it -- is often what another needs to see.
+const cmtFwd = document.getElementById("cmtfwd");
+cmtFwd.onchange = () => cmtFwd.classList.toggle("set", !!cmtFwd.value);
 const NL = String.fromCharCode(10);
 let selQuote = "";
 
@@ -15001,7 +15081,7 @@ function cmtDraw() {
     const d = document.createElement("div");
     d.className = "cmt k-" + k;
     const tag = document.createElement("span");
-    tag.className = "tag"; tag.textContent = CMT_KINDS[k].label;
+    tag.className = "tag"; tag.textContent = CMT_KINDS[k].label + (c.to ? " \\u2192 @" + c.to : "");
     const q = document.createElement("div");
     q.className = "q"; q.textContent = c.quote; q.title = "show it in the conversation";
     q.onclick = () => cmtFind(c.quote);
@@ -15101,6 +15181,9 @@ function cmtCompose1(kind, quote, i) {
   cmtText.value = i >= 0 ? (comments[i].text || "") : "";
   cmtText.placeholder = kind === "ask" ? "your question"
     : "what you noticed, or why -- optional; Add sends it as it is";
+  const to = i >= 0 ? (comments[i].to || "") : "";
+  cmtFwd.value = [...cmtFwd.options].some((o) => o.value === to) ? to : "";
+  cmtFwd.classList.toggle("set", !!cmtFwd.value);
   cmtNew.classList.remove("gone");
   cmtDraw();
   cmtText.focus();
@@ -15110,9 +15193,12 @@ function cmtAdd() {
   const text = cmtText.value.trim();
   const kind = cmtNew.dataset.kind || "ask";
   const i = parseInt(cmtNew.dataset.edit || "-1", 10);
-  if (!text && kind === "ask") { cmtText.focus(); return; }
-  if (i >= 0 && comments[i]) comments[i].text = text;
-  else comments.push({ kind: kind, quote: cmtNew.dataset.quote || "", text: text, t: Date.now() });
+  const to = cmtFwd.value;
+  // A passage sent on to another session can go as it is; a question asked
+  // here needs its words.
+  if (!text && kind === "ask" && !to) { cmtText.focus(); return; }
+  if (i >= 0 && comments[i]) { comments[i].text = text; comments[i].to = to; }
+  else comments.push({ kind: kind, quote: cmtNew.dataset.quote || "", text: text, to: to, t: Date.now() });
   cmtSave();
   cmtClose();
 }
@@ -15141,6 +15227,43 @@ function cmtCompose(box, list) {
   });
   if (box.trim()) lines.push(box.trim());
   return lines.join(NL).trim();
+}
+// The notes that name another session go there, one message a session, as
+// this session's -- through the route a message typed in that session's box
+// takes, so with its checks, and marked as forwarded. The passage goes whole:
+// there it is the matter, not a pointer to something above.
+function cmtForwardText(list) {
+  const lines = ["From the conversation in @" + NAME + ":", ""];
+  list.forEach((c, i) => {
+    const k = CMT_KINDS[c.kind] ? c.kind : "ask";
+    const says = k === "ask" && !(c.text || "").trim() ? "For you" : CMT_KINDS[k].says;
+    lines.push((list.length === 1 ? "" : (i + 1) + ". ") + says + ": \\u201c" + c.quote + "\\u201d");
+    (c.text || "").split(NL).filter((l) => l.trim()).forEach((l) => lines.push("   " + l));
+    lines.push("");
+  });
+  return lines.join(NL).trim();
+}
+async function cmtForward(list) {
+  const by = {};
+  for (const c of list) (by[c.to] = by[c.to] || []).push(c);
+  for (const to of Object.keys(by)) {
+    cmtSendBtn.disabled = true; cmtSendBtn.classList.add("busy");
+    sayNote("forwarding to @" + to + "\\u2026");
+    let err = "";
+    try {
+      const j = await (await fetch("api/say?name=" + encodeURIComponent(to) + "&from=" + encodeURIComponent(NAME), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: cmtForwardText(by[to]), images: [] }) })).json();
+      err = j.error || "";
+    } catch (e) { err = String(e); }
+    cmtSendBtn.disabled = false; cmtSendBtn.classList.remove("busy");
+    if (err) {
+      // Not sent: they come back, as they were, to be sent again or changed.
+      comments = by[to].concat(comments); cmtSave(); cmtDraw();
+      sayNote("not forwarded to @" + to + ": " + err, true);
+    } else sayNote("forwarded to @" + to);
+  }
+  if (typeof refreshSlots === "function") refreshSlots();
 }
 cmtDraw();
 // A picture that arrives as an address rather than a file -- pasted as HTML,
@@ -15309,6 +15432,12 @@ function saySubmit(keep) {
   // keep: the button was pressed on an empty box. Only the button -- Enter
   // in an empty box sends nothing, as before: it is too easy to press.
   const box = keep && sayKeep() ? KEEP_GOING : sayVal();
+  // The notes for another session go there, and are not this one's.
+  const away = comments.filter((c) => c.to);
+  if (away.length) {
+    comments = comments.filter((c) => !c.to); cmtSave(); cmtDraw();
+    cmtForward(away);
+  }
   // The comments go with it, all of them, as the one message.
   const cms = comments.slice();
   const text = cmtCompose(box, cms);
@@ -16282,6 +16411,7 @@ async function loadPeers() {
     const list = await r.json();
     if (!Array.isArray(list)) throw new Error("not a list");
     toSlot.querySelectorAll("option[data-peer]").forEach((o) => o.remove());
+    cmtFwd.querySelectorAll("option[data-peer]").forEach((o) => o.remove());
     peersWait.remove();
     for (const p of list) {
       if (p.name === NAME) continue;
@@ -16290,6 +16420,7 @@ async function loadPeers() {
       o.dataset.peer = "1";
       o.textContent = "↪ @" + p.name + (p.kind === "codex" ? " (codex)" : "");
       toSlot.appendChild(o);
+      cmtFwd.appendChild(o.cloneNode(true));     // and for a note's passage
     }
   } catch (e) {
     peersWait.textContent = "could not load sessions \\u2014 retrying";
@@ -18276,6 +18407,26 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 self._send(400, json.dumps({"error": err}))
                 return
+            # A message one session proposed for another, sent by its owner
+            # with the button beside it (docs/tell.md): it goes as any message
+            # from the box does, through everything below, and arrives marked
+            # as a forward is -- so the session reads whose words they are,
+            # and owes its answer there.
+            frm = parse_qs(urlparse(self.path).query).get("from", [""])[0]
+            sender = ""
+            if frm:
+                if not all(c.isalnum() or c in "-_" for c in frm) or frm == name:
+                    self._send(400, json.dumps({"error": "a session's message goes to another session"}))
+                    return
+                src, serr = ccmsg.resolve(frm)
+                if not src:
+                    self._send(400, json.dumps({"error": "from: " + serr}))
+                    return
+                if not text:
+                    self._send(400, json.dumps({"error": "empty"}))
+                    return
+                sender = src[1]
+                text = ccmsg.FORWARD_MARK + "%s] %s" % (sender, text)
             # Only files this server stored -- in the session's own upload
             # folder, or the old shared one: anything else is a path into the
             # agent's prompt that nobody chose.
@@ -18312,6 +18463,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
             say_into(name, card, transport, msg, kind)
             said_log(name, text, paths)
+            if sender:
+                _reply_set(name, sender)      # one answer owed back, as after a forward
             self._send(200, json.dumps({"result": "sent"}))
             return
         if self.path.startswith("/api/type"):

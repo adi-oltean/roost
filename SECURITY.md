@@ -300,6 +300,12 @@ comparison; the fonts are Inter and KaTeX's own faces, both OFL).
   same input the owner uses, and the `[forwarded by @name]` prefix is
   ordinary text that any content can contain. An agent that has been steered
   by something it read can steer another agent in your voice.
+- **A message an agent proposes for another goes when you press its
+  button, and not otherwise** (`docs/tell.md`). A block beginning
+  `/tell @name` in an answer gets a Send button; the words are the agent's,
+  shown in full above the button, and pressing it sends them through
+  `/api/say` with its checks, marked as forwarded by that session. An agent
+  steered by something it read can write such a block; it cannot send it.
 - **A note on a file carries the file's words to an agent, as yours.** The
   viewer's notes quote the passage you selected (400 characters at most) in
   a message sent through `/api/say`, with its checks and no new route. A
