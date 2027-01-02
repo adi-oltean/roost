@@ -1,0 +1,1347 @@
+<!doctype html>
+<html lang="en"><head><script src="demo-data.js"></script><script src="demo.js"></script><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>upload.py</title>
+<link rel="icon" href="icon.png?s=64" type="image/png">
+<link rel="stylesheet" href="vendor/hljs/github-dark.min.css?v=11.9.0">
+<script defer src="vendor/hljs/highlight.min.js?v=11.9.0"></script>
+<link rel="stylesheet" href="vendor/katex/katex.min.css?v=0.16.11">
+<script defer src="vendor/katex/katex.min.js?v=0.16.11"></script>
+<style nonce="_2i7G-brmGEYByECMFdUOFE2">
+
+  @font-face { font-family: Inter; font-style: normal; font-weight: 100 900;
+               font-display: swap; src: url(vendor/inter/inter-latin.woff2?v=1) format("woff2"); }
+  @font-face { font-family: Inter; font-style: italic; font-weight: 100 900;
+               font-display: swap; src: url(vendor/inter/inter-latin-italic.woff2?v=1) format("woff2"); }
+
+  /* Scrollbars the way an editor does them: a thin translucent thumb over
+     the content, no track, no arrows, and a little more contrast while the
+     pointer is on it. Firefox takes the two-property form; WebKit and
+     Blink need the pseudo-elements, and the transparent border plus
+     background-clip is what insets the thumb rather than letting it touch
+     the edge. */
+  * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; }
+  ::-webkit-scrollbar { width: 11px; height: 11px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.16);
+      border-radius: 8px; border: 3px solid transparent;
+      background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.30);
+      border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-thumb:active { background: rgba(255,255,255,.42);
+      border: 2px solid transparent; background-clip: content-box; }
+  :root {
+    --c-bg: #151515; --c-raised: #20201f; --c-deep: #0b0b0b;
+    --c-text: #f0efec; --c-muted: #898781;
+    --c-line: rgba(255,255,255,.10); --c-line-strong: rgba(255,255,255,.20);
+    --c-accent: #63a8ee; --c-clay: #d97757;
+    --c-font: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --c-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    /* Inter, at a weight below regular. Computer Modern was the right idea
+       for a paper and the wrong one for a backlit dark screen: at reading
+       size its stems bloom and every bold run reads as a shout. A slim
+       grotesque holds its colour at 350 and lets bold be 600 rather than
+       700. Variable, so those weights are real rather than synthesised,
+       and self-hosted -- two files, latin only. */
+    --c-read: Inter, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --c-read-ink: #e0ddd7;
+    --c-measure: 37rem;        /* about 70 characters at this size */
+    --c-measure-wide: 58rem;   /* and about 110 */
+  }
+  /* The header stays, and the two panels scroll on their own: walking a
+     long tree should not carry the document away, and reading to the end of
+     a document should not lose your place in the tree. */
+  html, body { height: 100%; margin: 0; background: var(--c-bg);
+               color: var(--c-text); font: 1rem/1.62 var(--c-font);
+               overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  header { flex: none; display: flex; gap: .6rem; align-items: center;
+           flex-wrap: wrap; padding: .5rem .8rem;
+           border-bottom: 1px solid var(--c-line); background: var(--c-bg); }
+  /* The tree is a panel beside the document, not over it: on a phone it
+     takes the whole width instead, because a 14rem sidebar next to a 24rem
+     document leaves neither readable. */
+  #body { flex: 1 1 auto; display: flex; align-items: stretch;
+          min-height: 0; overflow: hidden; }
+  #tree { display: none; flex: 0 0 var(--treew, 17rem); max-width: 85vw;
+          overflow-y: auto; overscroll-behavior: contain;
+          border-right: 1px solid var(--c-line); padding: .4rem 0 2rem; }
+  body.tree #tree { display: block; }
+  /* The column is draggable because paths outgrow any width picked for
+     them. The handle is the border: a few pixels of nothing, widened by a
+     transparent hit area so a finger can still find it. Double-click puts
+     it back. */
+  #grip { display: none; flex: 0 0 5px; margin: 0 -2px; z-index: 2;
+          cursor: col-resize; background: transparent;
+          border-left: 2px solid transparent; }
+  body.tree #grip { display: block; }
+  #grip:hover, #grip.drag { background: var(--c-accent); opacity: .55; }
+  body.grabbing { cursor: col-resize; user-select: none; }
+  #tree .n { display: flex; align-items: center; gap: .3rem; cursor: pointer;
+             padding: .12rem .5rem; white-space: nowrap; font-size: .82rem;
+             color: var(--c-text); }
+  #tree .n:hover { background: rgba(255,255,255,.05); }
+  #tree .n.here { background: rgba(255,255,255,.09); font-weight: 600; }
+  #tree .tw { color: var(--c-muted); width: .8rem; flex: none;
+              font-size: .7rem; text-align: center; }
+  /* File icons, the way an editor does them: not pictures but a glyph and a
+     colour, which is what actually distinguishes them at this size. Colours
+     follow the families a person sorts by — prose, data, shell, code, media,
+     secrets — rather than one per extension. */
+  #tree .ic { flex: none; width: 1rem; text-align: center; font-size: .78rem;
+              opacity: .95; }
+  #tree .ic-dir  { color: #7aa7ff; }
+  #tree .ic-doc  { color: #6cb6ff; }
+  #tree .ic-data { color: #e2c08d; }
+  #tree .ic-sh   { color: #89d185; }
+  #tree .ic-code { color: #4ec9b0; }
+  #tree .ic-img  { color: #c586c0; }
+  #tree .ic-key  { color: #d7ba7d; }
+  #tree .ic-arch { color: #b58a5a; }
+  #tree .ic-none { color: var(--c-muted); opacity: .6; }
+  #tree .n.hidden .nm { opacity: .55; }
+  #tree .nm { overflow: hidden; text-overflow: ellipsis; }
+  #tree .kids { margin-left: .7rem; border-left: 1px solid var(--c-line); }
+  /* The two reading modes sit at the far right, away from the controls that
+     act on the tree: they are about this pane, not about that one. */
+  #modes { margin-left: auto; display: flex; gap: .3rem; flex: none; }
+  #modes button { padding: .18rem .4rem; line-height: 0; }
+  #modes svg { display: block; }
+  /* The glyph is the whole button, so it sets the height rather than sitting
+     on a text baseline with a descender's worth of space beneath it. */
+  #treebtn { line-height: 0; padding: .3rem .42rem; }
+  #treebtn svg { display: block; }
+  #treebtn.on, #sorttime.on, #sortname.on, #readbtn.on, #midbtn.on,
+  #widebtn.on {
+      background: var(--c-raised); border-color: var(--c-accent);
+      color: var(--c-text); }
+  /* The one that is not in force reads as available, not as chosen. */
+  #sorttime, #sortname, #readbtn, #midbtn, #widebtn { color: var(--c-muted); }
+  /* What a row in the tree actually is: where it lives, when it last
+     changed, whose session it belongs to and which repository. Positioned
+     against the viewport, so it is not clipped by the tree's own scroll. */
+  /* Wide, because these are paths: at 34rem a research path under /tmp
+     wrapped onto three lines and the shape of it -- which is what you are
+     reading it for -- was gone. The box still shrinks to its content, so a
+     short row gets a short box. */
+  #tip { position: fixed; z-index: 20; max-width: min(72rem, 94vw);
+         width: max-content;
+         background: var(--c-raised); color: var(--c-text);
+         border: 1px solid var(--c-line-strong); border-radius: 8px;
+         padding: .45rem .6rem; font-size: .76rem; line-height: 1.5;
+         box-shadow: 0 .5rem 1.4rem #000a; pointer-events: none; }
+  #tip b { font-weight: 600; overflow-wrap: anywhere; }
+  #tip div { display: flex; gap: .5rem; }
+  #tip i { flex: 0 0 3.6rem; font-style: normal; color: var(--c-muted); }
+  #tip span { overflow-wrap: anywhere; }
+  #tip em { font-style: normal; color: var(--c-muted); }
+  /* A moment's highlight, for the row the reveal button just found. */
+  @keyframes found { from { background: var(--c-accent); }
+                     to   { background: rgba(255,255,255,.09); } }
+  #tree .n.found { animation: found 1.1s ease-out; }
+  select, button { font: inherit; font-size: .78rem; color: var(--c-text);
+      background: var(--c-raised); border: 1px solid var(--c-line-strong);
+      border-radius: 6px; padding: .2rem .4rem; cursor: pointer; }
+  @media (max-width: 700px) {
+    body.tree #tree { flex: 1 1 100%; max-width: none; border-right: 0; }
+    body.tree main, body.tree #grip { display: none; }
+  }
+  header .n { font-weight: 600; word-break: break-all; }
+  header .s, header .p { color: var(--c-muted); font-size: .78rem; }
+  header .p { word-break: break-all; }
+  a { color: var(--c-accent); }
+  main { flex: 1 1 auto; min-width: 0; overflow-y: auto;
+         overscroll-behavior: contain; padding: .7rem .8rem 2rem; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word;
+        font: 13px/1.55 var(--c-mono); }
+  table { border-collapse: collapse; font-size: .92rem; display: block;
+          overflow-x: auto; max-width: 100%; width: max-content; }
+  /* A prose column will take everything it is offered if nothing stops it.
+     This is the width at which a cell starts wrapping instead of pushing
+     the next column off the page. */
+  td, th { max-width: 30rem; }
+  /* Cells wrap. nowrap suits a column of numbers or hashes and is exactly
+     wrong for a column of sentences: a table of prose became one line per
+     row, several thousand pixels wide, scrolling sideways inside a box that
+     was already as wide as the page allowed. Wrapping lets the table fit
+     the width it is given; the box keeps its horizontal scroll for the
+     tables that genuinely need one. Numbers are unaffected -- there is
+     nothing in "1.0821e-6" to wrap at. */
+  th, td { border: 1px solid var(--c-line-strong); padding: .3rem .55rem;
+           text-align: left; vertical-align: top; }
+  th { background: rgba(255,255,255,.06); font-weight: 600;
+       position: sticky; top: 0; }
+  tbody tr:nth-child(2n) { background: rgba(255,255,255,.025); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .k { color: #9ecbff; } .str { color: #b5e8a9; }
+  .lit { color: var(--c-clay); } .n { color: #e8c07d; }
+  .note { color: var(--c-muted); font-size: .8rem; margin-top: .8rem; }
+  .muted { color: var(--c-muted); }
+  th.key { font-weight: 600; white-space: nowrap; text-align: left;
+           background: rgba(255,255,255,.04); position: static; }
+  h2 { font-size: .95rem; font-weight: 600; margin: 1.1rem 0 .35rem;
+       color: var(--c-muted); text-transform: uppercase;
+       letter-spacing: .04em; }
+  /* A heading for the notes belonging to one row of the table above it.
+     Subordinate to h2 by every means available -- smaller, dimmer, not
+     uppercase -- because the browser default made it the loudest thing on
+     a page whose headings are otherwise deliberately quiet. */
+  h3 { font-size: .85rem; font-weight: 600; margin: .9rem 0 .3rem;
+       color: var(--c-muted); opacity: .85; padding-left: .75rem;
+       border-left: 2px solid rgba(255,255,255,.12); }
+  h3 + table { margin-left: .75rem; }
+  /* Notes on the document, as in a session's web tab: select a passage, say
+     what you want done with it, and the notes go together as one message --
+     here to a session you choose, since a file has no message box of its
+     own. A column beside the document when the window has room; on a phone
+     a sheet over its foot, with the document padded so its end can still be
+     scrolled clear of it. */
+  .gone { display: none !important; }
+  #cmts { flex: 0 0 19rem; min-width: 0; box-sizing: border-box; overflow-y: auto;
+          overscroll-behavior: contain; border-left: 1px solid var(--c-line);
+          padding: .5rem .55rem 2rem; }
+  @media (max-width: 900px) {
+    #cmts { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+            max-height: 45vh; border-left: 0; background: var(--c-bg);
+            border-top: 1px solid var(--c-line-strong);
+            padding-bottom: calc(.6rem + env(safe-area-inset-bottom)); }
+    body.notes main { padding-bottom: 48vh; }
+  }
+  @media (max-width: 700px) {
+    body.tree #cmts, body.tree #cmtbar { display: none !important; }
+  }
+  .cmt, #cmtnew { border: 1px solid var(--c-line-strong); border-radius: 8px;
+                  padding: .4rem .55rem; margin-bottom: .4rem;
+                  background: var(--c-raised); font-size: .85rem; position: relative; }
+  .cmt .q, #cmtq { display: block; border-left: 3px solid var(--c-accent);
+                   padding-left: .45rem; margin: 0 1.2rem .3rem 0; color: var(--c-muted);
+                   font-size: .8rem; max-height: 4.3em; overflow: hidden;
+                   overflow-wrap: anywhere; }
+  .cmt .q { cursor: pointer; }
+  .cmt .x { position: absolute; top: 3px; right: 4px; padding: 0 .4rem; }
+  .cmt .t { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cmt .t:empty { display: none; }
+  .cmt .ed { margin-top: .3rem; padding: .1rem .5rem; font-size: .7rem; }
+  .cmt .tag, #cmtnew .tag { display: inline-block; margin-bottom: .25rem; font-size: .68rem;
+                            font-weight: 700; letter-spacing: .02em; color: var(--c-accent); }
+  .cmt.k-wrong .tag, .cmt.k-needsfix .tag { color: var(--c-clay); }
+  .cmt.k-wrong .q, .cmt.k-needsfix .q { border-left-color: var(--c-clay); }
+  #cmtbar { position: fixed; z-index: 30; display: flex; gap: .3rem; flex-wrap: wrap;
+            padding: .3rem; border-radius: 12px; background: #26262c;
+            border: 1px solid var(--c-line-strong); box-shadow: 0 6px 20px rgba(0,0,0,.5); }
+  #cmtbar:not(.low) { flex-direction: column; }
+  #cmtbar.low { left: 8px; right: 8px; justify-content: center; }
+  #cmtbar button { padding: .4rem .7rem; font-size: .8rem; }
+  #cmtbar.low button { flex: 1 1 auto; padding: .55rem .4rem; }
+  #cmtbar button[data-k="wrong"], #cmtbar button[data-k="needsfix"] { color: var(--c-clay); }
+  #cmttext { display: block; width: 100%; box-sizing: border-box; resize: vertical;
+             font: 14px/1.4 var(--c-font); color: var(--c-text);
+             background: var(--c-bg); border: 1px solid var(--c-line-strong);
+             border-radius: 8px; padding: .4rem .5rem; }
+  #cmttext:focus { outline: none; border-color: var(--c-accent); }
+  .cmtrow { display: flex; gap: .4rem; justify-content: flex-end; align-items: center;
+            margin-top: .35rem; }
+  /* The choice on a line of its own, Send under it: side by side in a
+     19rem column the label wrapped and the list showed half a name. */
+  #cmtfoot label { font-size: .78rem; color: var(--c-muted); white-space: nowrap; }
+  #cmtto { flex: 1 1 auto; min-width: 0; padding: .35rem .4rem; }
+  #cmtwhy { display: block; font-size: .72rem; color: var(--c-muted); text-align: right;
+            min-height: 1em; }
+  #cmtadd, #cmtsend { background: var(--c-accent); color: #0b1a2a; border: 0;
+                      padding: .35rem .7rem; }
+  #cmtsend:disabled { opacity: .45; cursor: default; }
+  #cmtmsg { font-size: .8rem; color: var(--c-muted); margin-top: .4rem;
+            overflow-wrap: anywhere; }
+  #cmtmsg.bad { color: var(--c-clay); }
+  #cmtmsg:empty { display: none; }
+  
+  pre.src { margin: 0; white-space: pre; overflow-x: auto;
+            font: 13px/1.5 var(--c-mono); tab-size: 4; }
+  pre.src code { display: block; padding: .2rem 0; background: none; }
+  pre.src code.hljs { background: none; padding: .2rem 0; }
+
+</style></head><body>
+<header>
+  <a class="home" href="." title="roost — the sessions" style="display:inline-flex;align-items:center;color:inherit;text-decoration:none;padding:.15rem .1rem;flex:none"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" style="display:block"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M14.4 3.6a5.2 5.2 0 0 1 3.7 3.7"/><path d="M15.2 0.9a8 8 0 0 1 5.9 5.9"/></g><rect x="4.6" y="7.4" width="8.2" height="15.2" rx="2.2" fill="currentColor"/><circle cx="8.7" cy="10.8" r="1.35" fill="#d8503c"/><g fill="#14141a"><circle cx="7.1" cy="14.6" r="0.85"/><circle cx="10.3" cy="14.6" r="0.85"/><circle cx="7.1" cy="17.2" r="0.85"/><circle cx="10.3" cy="17.2" r="0.85"/><circle cx="7.1" cy="19.8" r="0.85"/><circle cx="10.3" cy="19.8" r="0.85"/></g></svg></a>
+  <button id="treebtn" type="button" title="files"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 6.4a1.6 1.6 0 0 1 1.6-1.6h3.4l1.8 2h4.8a1.6 1.6 0 0 1 1.6 1.6v2.2"/><path d="M2.6 6.4v11.2a1.6 1.6 0 0 0 1.6 1.6h4.2"/><path d="M12.6 9.2v9.2M12.6 12.4h3.2M12.6 18.4h3.2"/><circle cx="18.4" cy="12.4" r="1.8"/><circle cx="18.4" cy="18.4" r="1.8"/></svg></button>
+  <button id="sorttime" type="button" title="newest first">&darr;&#9719;</button>
+  <button id="sortname" type="button" title="A to Z">&darr;A-Z</button>
+  <select id="root" title="location"><option value="/home/demo/src/atlas" selected>@atlas · ~/src/atlas</option><option value="/home/demo/src/orbit">@orbit · ~/src/orbit</option><option value="/home/demo/src/ledger">@ledger · ~/src/ledger</option><option value="/home/demo/src/quill">@quill · ~/src/quill</option><option value="/home/demo/src">~/src</option><option value="/tmp">/tmp</option><option value="/home/demo">~</option></select>
+  <button id="revealbtn" type="button"
+          title="find this file in the tree">⇄ find</button>
+  <span class="n">upload.py</span><span class="s">147 B</span>
+  <a href="file?raw=1&path=%2Fhome%2Fdemo%2Fsrc%2Fatlas%2Fclient%2Fupload.py">raw</a><span class="p"><a href="file?path=%2Fhome%2Fdemo%2Fsrc%2Fatlas">/home/demo/src/atlas</a><span class="sep">/</span><a href="file?path=%2Fhome%2Fdemo%2Fsrc%2Fatlas%2Fclient">client</a></span>
+  <span id="modes">
+    <button id="readbtn" type="button" title="reader — one column, set for reading">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+        <rect x="3.2" y="1.6" width="9.6" height="12.8" rx="1.4"
+              fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <path d="M5.4 5h5.2M5.4 7.6h5.2M5.4 10.2h3.4" stroke="currentColor"
+              stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+    </button>
+    <button id="midbtn" type="button" title="wider column — a page and a half">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+        <rect x="1.4" y="2.8" width="13.2" height="10.4" rx="1.4"
+              fill="none" stroke="currentColor" stroke-width="1.2"/>
+        <path d="M3.6 6h8.8M3.6 8.5h8.8M3.6 11h6" stroke="currentColor"
+              stroke-width="1.2" stroke-linecap="round"/>
+      </svg>
+    </button>
+    <button id="widebtn" type="button" title="full width — use the whole window">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"
+           fill="none" stroke="currentColor" stroke-width="1.3"
+           stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.2 2.2H2.2v4M9.8 2.2h4v4M6.2 13.8H2.2v-4M9.8 13.8h4v-4"/>
+        <path d="M5.6 5.6 2.6 2.6M10.4 5.6l3-3M5.6 10.4l-3 3M10.4 10.4l3 3"/>
+      </svg>
+    </button>
+  </span>
+</header>
+<div id="body"><nav id="tree"></nav><div id="grip"></div><main><pre class="src"><code class="language-python">QUEUE_MAX = 64
+
+
+def backoff(attempt: int) -&gt; float:
+    &quot;&quot;&quot;Seconds to wait before the next try.&quot;&quot;&quot;
+    return min(30.0, 0.5 * 4 ** (attempt - 1))
+</code></pre></main>
+<aside id="cmts" class="gone" aria-label="notes on this document">
+  <div id="cmtnew" class="gone">
+    <span id="cmtkind" class="tag"></span>
+    <div id="cmtq"></div>
+    <textarea id="cmttext" rows="2" spellcheck="true" placeholder="your question"
+              aria-label="a note on the selected text"></textarea>
+    <div class="cmtrow"><button id="cmtcancel" type="button">Cancel</button>
+      <button id="cmtadd" type="button">Add</button></div>
+  </div>
+  <div id="cmtlist"></div>
+  <div id="cmtfoot" class="gone">
+    <div class="cmtrow"><label for="cmtto">send to</label>
+      <select id="cmtto" aria-label="the session these notes go to"></select></div>
+    <span id="cmtwhy"></span>
+    <div class="cmtrow"><button id="cmtsend" type="button" disabled>Send notes</button></div>
+  </div>
+  <div id="cmtmsg" role="status"></div>
+</aside></div>
+<div id="cmtbar" class="gone" role="toolbar" aria-label="on the selected text">
+  <button type="button" class="main" data-k="ask">Ask</button>
+  <button type="button" class="main" data-k="explain">Explain</button>
+  <button type="button" class="main" data-k="expand">Expand</button>
+  <button type="button" class="main" data-k="fix">Fix</button>
+  <button type="button" class="main" data-k="mark">Mark ▾</button>
+  <button type="button" class="mark gone" data-k="back" aria-label="back">‹</button>
+  <button type="button" class="mark gone" data-k="wrong">Incorrect</button>
+  <button type="button" class="mark gone" data-k="needsfix">Needs fixing</button>
+</div>
+<div id="tip" hidden></div>
+<script nonce="_2i7G-brmGEYByECMFdUOFE2">
+let HERE = "/home/demo/src/atlas/client/upload.py";
+// Where a note on this document goes unless you say otherwise: the session
+// that last wrote it, or one working in its folder. Worked out by the server
+// for each document shown, this one and any swapped in after it.
+let SESSION = {"default": "", "why": "", "here": []};
+const HOMEDIR = "/home/demo";
+const HEREDIR = "/home/demo/src/atlas/client";
+// A document opens at its beginning. The browser otherwise restores where
+// the last one was left, which for a long file is somewhere in the middle of
+// a document you have never seen.
+try { history.scrollRestoration = "manual"; } catch (e) { /* older browser */ }
+const mainEl = document.querySelector("main");
+if (mainEl) mainEl.scrollTop = 0;
+window.addEventListener("pageshow", () => { if (mainEl) mainEl.scrollTop = 0; });
+const treeEl = document.getElementById("tree");
+const treeBtn = document.getElementById("treebtn");
+const rootSel = document.getElementById("root");
+
+// Shown or hidden per browser, so it is a choice made once. Off by default:
+// most of the time this page is opened to read one document.
+function setTree(on) {
+  document.body.classList.toggle("tree", on);
+  treeBtn.classList.toggle("on", on);
+  try { localStorage.setItem("roost.tree", on ? "1" : "0"); } catch (e) {}
+  if (on && !treeEl.dataset.loaded) openTo(HEREDIR);
+}
+try { if (localStorage.getItem("roost.tree") === "1") setTree(true); }
+catch (e) { /* private mode */ }
+// Arriving from the dashboard's files icon: the tree is what was asked for.
+if (new URL(window.location).searchParams.get("tree") === "1") setTree(true);
+treeBtn.onclick = () => setTree(!document.body.classList.contains("tree"));
+
+// Declared up here, not beside the sort helpers below: paintSort() runs at
+// once and a `let` read before its declaration is a ReferenceError that
+// kills the rest of the script.
+let byTime = true;
+try { byTime = localStorage.getItem("roost.sort") !== "name"; } catch (e) {}
+
+// Two buttons rather than one that changes meaning: which order is in force
+// is then visible without reading the label and working out whether it says
+// what you have or what you would get.
+const sortTime = document.getElementById("sorttime");
+const sortName = document.getElementById("sortname");
+let hereDir = HEREDIR;                    // the folder the tree is showing
+function paintSort() {
+  sortTime.classList.toggle("on", byTime);
+  sortName.classList.toggle("on", !byTime);
+}
+paintSort();
+// Find the open document in the tree again. After walking a long tree, or
+// switching roots, the file you are reading is somewhere off-screen or in a
+// branch that is no longer expanded; this puts the tree back around it.
+const revealBtn = document.getElementById("revealbtn");
+revealBtn.onclick = async () => {
+  setTree(true);
+  const root = await rootFor(HERE);
+  if (root && rootSel.value !== root) rootSel.value = root;
+  treeEl.dataset.loaded = "";
+  await openTo(hereDir);
+  const hit = treeEl.querySelector(".n.here");
+  if (!hit) return;
+  hit.classList.remove("found");
+  void hit.offsetWidth;                  // restart the animation
+  hit.classList.add("found");
+};
+
+// Which root the open document sits under, asked of the server so that the
+// answer is the same innermost-root rule the rest of the viewer uses.
+async function rootFor(path) {
+  try {
+    const d = await listDir(hereDir);
+    return d.root || "";
+  } catch (e) { return ""; }
+}
+
+function setSort(wantTime) {
+  if (byTime === wantTime) return;
+  byTime = wantTime;
+  try { localStorage.setItem("roost.sort", byTime ? "time" : "name"); } catch (e) {}
+  paintSort();
+  sortRows();
+  // The tree is rebuilt rather than shuffled: a row and the box holding its
+  // children are siblings, so reordering one without the other is how a
+  // folder ends up with somebody else's contents under it.
+  if (treeEl.dataset.loaded) { treeEl.dataset.loaded = ""; openTo(hereDir); }
+}
+sortTime.onclick = () => setSort(true);
+sortName.onclick = () => setSort(false);
+
+// Reading width. A document opens in one column set for reading; the other
+// button gives the window back, for a table that does not fit or a screen
+// you would rather fill.
+const widthBtn = { read: document.getElementById("readbtn"),
+                   mid: document.getElementById("midbtn"),
+                   wide: document.getElementById("widebtn") };
+let width = "read";
+try {
+  const w = localStorage.getItem("roost.width");
+  if (w === "read" || w === "mid" || w === "wide") width = w;
+  else if (localStorage.getItem("roost.wide") === "1") width = "wide";  // older
+} catch (e) {}
+function paintWidth() {
+  document.body.classList.toggle("mid", width === "mid");
+  document.body.classList.toggle("wide", width === "wide");
+  for (const k in widthBtn) widthBtn[k].classList.toggle("on", k === width);
+}
+paintWidth();
+function setWidth(w) {
+  if (width === w) return;
+  width = w;
+  try { localStorage.setItem("roost.width", w); } catch (e) {}
+  paintWidth();
+}
+for (const k in widthBtn) widthBtn[k].onclick = () => setWidth(k);
+
+// Dragging the divider. Pointer events rather than mouse events so a touch
+// drag works the same, and pointer capture so a fast drag that leaves the
+// 5px handle keeps resizing instead of stopping dead.
+const grip = document.getElementById("grip");
+const TREE_MIN = 140, TREE_DEF = 272;      // 17rem, the width it opens at
+function treeWidth(px) {
+  const max = Math.max(TREE_MIN, window.innerWidth - 220);   // leave a document
+  const w = Math.round(Math.min(max, Math.max(TREE_MIN, px)));
+  document.documentElement.style.setProperty("--treew", w + "px");
+  return w;
+}
+try {
+  const w = parseInt(localStorage.getItem("roost.treew"), 10);
+  if (w > 0) treeWidth(w);
+} catch (e) {}
+grip.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  const x0 = e.clientX, w0 = treeEl.getBoundingClientRect().width;
+  grip.setPointerCapture(e.pointerId);
+  grip.classList.add("drag");
+  document.body.classList.add("grabbing");
+  let w = w0;
+  const move = (ev) => { w = treeWidth(w0 + ev.clientX - x0); };
+  const done = () => {
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", done);
+    grip.removeEventListener("pointercancel", done);
+    grip.classList.remove("drag");
+    document.body.classList.remove("grabbing");
+    try { localStorage.setItem("roost.treew", String(w)); } catch (e) {}
+  };
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", done);
+  grip.addEventListener("pointercancel", done);
+});
+// Double-click fits the column to the longest name on screen, the way an
+// editor does — one gesture for the case the drag exists to solve.
+grip.addEventListener("dblclick", () => {
+  let want = 0;
+  for (const n of treeEl.querySelectorAll(".n")) {
+    const nm = n.querySelector(".nm");
+    if (nm) want = Math.max(want, n.offsetLeft + nm.scrollWidth + 28);
+  }
+  const w = treeWidth(want || TREE_DEF);
+  try { localStorage.setItem("roost.treew", String(w)); } catch (e) {}
+});
+
+// --- ordering ----------------------------------------------------------
+// Newest first, by default, with folders and files in one sequence: when
+// you are looking for what you were last working on, "is this a folder" is
+// not the question you are asking. A folder's time is the newest thing
+// anywhere inside it, which the server works out. The other order is the
+// usual one for a tree: folders first, then A to Z.
+// Code-point order, not locale order: localeCompare ignores leading
+// punctuation, which put __pycache__ above .claude and disagreed with the
+// order the server sends.
+function cmp(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+
+function sortEntries(list) {
+  return list.slice().sort(byTime
+    ? (a, b) => (b.mt || 0) - (a.mt || 0) ||
+                cmp(a.name.toLowerCase(), b.name.toLowerCase())
+    : (a, b) => (a.dir ? 0 : 1) - (b.dir ? 0 : 1) ||
+                cmp(a.name.toLowerCase(), b.name.toLowerCase()));
+}
+
+// The folder listing is a table the server already rendered, so it is
+// reordered in place rather than fetched again. The ".." row carries no
+// timestamp and is left where it is.
+function sortRows() {
+  const tb = mainPane.querySelector("table tbody");
+  if (!tb) return;
+  const rows = Array.from(tb.querySelectorAll("tr[data-mt]"));
+  if (rows.length < 2) return;
+  const nm = (r) => (r.cells[1].textContent || "").toLowerCase();
+  rows.sort(byTime
+    ? (a, b) => (+b.dataset.mt) - (+a.dataset.mt) || cmp(nm(a), nm(b))
+    : (a, b) => (+b.dataset.dir) - (+a.dataset.dir) || cmp(nm(a), nm(b)));
+  for (const r of rows) tb.appendChild(r);
+}
+
+async function listDir(path) {
+  const r = await fetch("api/tree?path=" + encodeURIComponent(path));
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+// Extension -> (family, glyph). Anything unlisted gets the quiet default,
+// which is most of a tree and should look like it.
+const ICONS = {
+  md: ["doc", "≡"], markdown: ["doc", "≡"], txt: ["doc", "≡"],
+  rst: ["doc", "≡"], adoc: ["doc", "≡"], tex: ["doc", "≡"], pdf: ["doc", "≡"],
+  json: ["data", "{}"], yaml: ["data", "{}"], yml: ["data", "{}"],
+  toml: ["data", "{}"], csv: ["data", "▦"], tsv: ["data", "▦"],
+  jsonl: ["data", "{}"], lock: ["data", "{}"], ini: ["data", "{}"],
+  sh: ["sh", "$"], bash: ["sh", "$"], zsh: ["sh", "$"], fish: ["sh", "$"],
+  py: ["code", "◇"], js: ["code", "◇"], ts: ["code", "◇"], tsx: ["code", "◇"],
+  jsx: ["code", "◇"], c: ["code", "◇"], h: ["code", "◇"], cpp: ["code", "◇"],
+  rs: ["code", "◇"], go: ["code", "◇"], java: ["code", "◇"],
+  html: ["code", "◇"], css: ["code", "◇"], sql: ["code", "◇"],
+  v: ["code", "◇"], sv: ["code", "◇"], vhd: ["code", "◇"],
+  png: ["img", "▣"], jpg: ["img", "▣"], jpeg: ["img", "▣"], gif: ["img", "▣"],
+  webp: ["img", "▣"], svg: ["img", "▣"], mp4: ["img", "▣"],
+  pem: ["key", "⚿"], key: ["key", "⚿"], crt: ["key", "⚿"], cert: ["key", "⚿"],
+  gz: ["arch", "▤"], zip: ["arch", "▤"], tar: ["arch", "▤"], xz: ["arch", "▤"],
+};
+
+function iconFor(e) {
+  if (e.dir) return ["dir", "▬"];
+  const dot = e.name.lastIndexOf(".");
+  const ext = dot > 0 ? e.name.slice(dot + 1).toLowerCase() : "";
+  return ICONS[ext] || ["none", "·"];
+}
+
+// --- what a row is ------------------------------------------------------
+// A tree shows names; a path in this dashboard belongs to a session and to a
+// repository, and neither is visible from a name. The box says all of it, on
+// hover, without a click that would navigate away from what you are reading.
+const tip = document.getElementById("tip");
+let tipTimer = null, tipFor = null;
+
+function when(mt) {
+  if (!mt) return "unknown";
+  const d = new Date(mt * 1000), p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate())
+       + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+// "2026-09-11 04:33" answers when; "(21 minutes ago)" answers whether it is
+// still warm, which is usually the actual question.
+function ago(mt) {
+  if (!mt) return "";
+  let s = Math.round(Date.now() / 1000 - mt);
+  const ahead = s < 0;
+  s = Math.abs(s);
+  const say = (n, u) => n + " " + u + (n === 1 ? "" : "s");
+  let t;
+  if (s < 45) t = "moments";
+  else if (s < 5400) t = say(Math.round(s / 60), "minute");      // under 90m
+  else if (s < 129600) t = say(Math.round(s / 3600), "hour");    // under 36h
+  else if (s < 2592000) t = say(Math.round(s / 86400), "day");   // under 30d
+  else if (s < 31536000) t = say(Math.round(s / 2592000), "month");
+  else t = say(Math.round(s / 31536000), "year");
+  return ahead ? "in " + t : t + " ago";
+}
+
+function short(p) { return p.startsWith(HOMEDIR) ? "~" + p.slice(HOMEDIR.length) : p; }
+
+// The path of `p` inside `base`, or "" when that says nothing new.
+function under(p, base) {
+  if (!base) return "";
+  const b = base.replace(/[/]+$/, "");
+  if (p === b || !p.startsWith(b + "/")) return "";
+  return p.slice(b.length + 1);
+}
+
+function tipRow(label, value, dim) {
+  if (!value) return "";
+  return '<div><i>' + label + '</i><span>'
+       + (dim ? '<em>' + esc(dim) + '</em> ' : "") + esc(value) + '</span></div>';
+}
+
+function esc(t) {
+  return String(t).replace(/[&<>"]/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function showTip(node, e, w) {
+  tip.innerHTML =
+      "<b>" + esc(short(e.path)) + "</b>"
+    + tipRow("modified", when(e.mt) + (e.mt ? " (" + ago(e.mt) + ")" : ""))
+    + tipRow("size", e.dir ? "" : sizeOf(e.size))
+    + tipRow("session", w.sess ? (w.sess + " · " + short(w.sroot))
+                               : "not a session folder")
+    // The path within each, worked out here rather than sent: the row knows
+    // its own absolute path, and the folder's answer covers every row in it.
+    + (w.sess ? tipRow("", under(e.path, w.sroot)) : "")
+    + tipRow("git", w.git ? short(w.git) : "not in a repository")
+    + tipRow("", under(e.path, w.git))
+    + tipRow("branch", w.branch)
+    + tipRow("worktree", w.wt === "linked"
+        ? ("linked · of " + short(w.main || "?"))
+        : (w.wt === "main" ? "the repository's own" : ""))
+    // Last, and asked for only when the box opens, for this one row: it
+    // costs the server a few git invocations, which is fine once and
+    // hopeless for a listing. Filled in when it lands, if the pointer has
+    // not moved on.
+    + '<div><i>state</i><span id="tipstate">checking…</span></div>';
+  tip.hidden = false;
+  askState(node, e.path);
+  const r = node.getBoundingClientRect(), t = tip.getBoundingClientRect();
+  // Beside the row, and inside the window: on a narrow screen the box is
+  // wider than the tree, and off the right edge is no use to anybody.
+  let x = Math.min(r.right + 8, window.innerWidth - t.width - 8);
+  let y = Math.min(r.top, window.innerHeight - t.height - 8);
+  tip.style.left = Math.max(8, x) + "px";
+  tip.style.top = Math.max(8, y) + "px";
+}
+
+const stateCache = new Map();
+
+function setState(node, text) {
+  if (tipFor !== node) return;            // the pointer has moved on
+  const el = document.getElementById("tipstate");
+  if (el) el.textContent = text;
+}
+
+function askState(node, path) {
+  if (stateCache.has(path)) { setState(node, stateCache.get(path)); return; }
+  fetch("api/gitstate?path=" + encodeURIComponent(path))
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      const t = (j && j.state) || "unknown";
+      stateCache.set(path, t);
+      setState(node, t);
+    }, () => setState(node, "unknown"));
+}
+
+function hideTip() {
+  clearTimeout(tipTimer);
+  tipTimer = null; tipFor = null;
+  tip.hidden = true;
+}
+
+function sizeOf(n) {
+  if (!n) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(1) + " MB";
+}
+
+function armTip(node, e, folder) {
+  node.addEventListener("pointerenter", (ev) => {
+    if (ev.pointerType === "touch") return;   // a finger has no hover
+    clearTimeout(tipTimer);
+    tipFor = node;
+    tipTimer = setTimeout(() => {
+      if (tipFor === node) showTip(node, e, e.w || folder);
+    }, 280);
+  });
+  node.addEventListener("pointerleave", hideTip);
+}
+
+function nodeRow(e, depth, folder) {
+  const n = document.createElement("div");
+  n.className = "n" + (e.path === HERE ? " here" : "")
+              + (e.name.startsWith(".") ? " hidden" : "");
+  n.dataset.path = e.path;
+  const tw = document.createElement("span");
+  tw.className = "tw";
+  tw.textContent = e.dir ? "▸" : "";        // a twisty only where it turns
+  const [fam, glyph] = iconFor(e);
+  const ic = document.createElement("span");
+  ic.className = "ic ic-" + fam;
+  ic.textContent = glyph;
+  const nm = document.createElement("span");
+  nm.className = "nm";
+  nm.textContent = e.name;
+  n.append(tw, ic, nm);
+  armTip(n, e, folder || {});
+  n.onclick = async (ev) => {
+    hideTip();
+    ev.stopPropagation();
+    if (!e.dir) { loadDoc(e.path, true); return; }
+    const box = n.nextElementSibling;
+    if (box && box.classList.contains("kids")) {   // already open: fold it
+      box.remove(); tw.textContent = "▸"; return;
+    }
+    tw.textContent = "▾";
+    const kids = document.createElement("div");
+    kids.className = "kids";
+    n.after(kids);
+    try {
+      const d = await listDir(e.path);
+      for (const c of sortEntries(d.entries))
+        kids.appendChild(nodeRow(c, depth + 1, d.where));
+    } catch (err) { kids.textContent = " (unreadable)"; }
+  };
+  return n;
+}
+
+// --- keeping the tree current --------------------------------------------
+// The tree is fetched when it is opened and never again, which is fine for
+// names and wrong for times: sorted newest-first, a folder these agents are
+// writing into is out of date within a minute, and the file that was just
+// written sits wherever it happened to be when the branch was drawn.
+//
+// So it is rebuilt on a timer, and on coming back to the tab. Rebuilt rather
+// than patched, because a row and the box holding its children are siblings
+// and reordering one without the other puts somebody else's files under a
+// folder -- but the branches you had open are reopened and the scroll is put
+// back, so it should read as nothing having happened.
+let treeTouched = 0;
+["pointerdown", "wheel", "scroll", "touchstart"].forEach((ev) =>
+  treeEl.addEventListener(ev, () => { treeTouched = Date.now(); },
+                          { passive: true }));
+
+async function refreshTree() {
+  if (!document.body.classList.contains("tree")) return;
+  if (!treeEl.dataset.loaded) return;
+  if (Date.now() - treeTouched < 4000) return;   // not under a moving finger
+  const open = [...treeEl.querySelectorAll(".n")]
+      .filter((n) => n.querySelector(".tw") &&
+                     n.querySelector(".tw").textContent === "▾")
+      .map((n) => n.dataset.path);
+  const top = treeEl.scrollTop;
+  treeEl.dataset.loaded = "";
+  await openTo(hereDir);
+  // Parents before children, or a child's row does not exist yet.
+  for (const p of open.sort((a, b) => a.length - b.length)) {
+    const row = [...treeEl.querySelectorAll(".n")]
+        .find((n) => n.dataset.path === p);
+    const tw = row && row.querySelector(".tw");
+    if (tw && tw.textContent === "▸") row.click();
+  }
+  treeEl.scrollTop = top;
+}
+setInterval(refreshTree, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshTree();
+});
+
+// Open straight to the folder the document is in, with its ancestors
+// expanded, so the tree arrives showing where you already are.
+async function openTo(dir) {
+  treeEl.dataset.loaded = "1";
+  treeEl.innerHTML = "";
+  let d;
+  try { d = await listDir(dir); }
+  catch (e) { treeEl.textContent = " (cannot read that folder)"; return; }
+  rootSel.value = d.root || rootSel.value;
+  const chain = [];
+  let cur = d;
+  while (cur.parent) {                      // walk up to the root
+    chain.unshift(cur);
+    try { cur = await listDir(cur.parent); } catch (e) { break; }
+  }
+  chain.unshift(cur);
+  let host = treeEl;
+  for (let i = 0; i < chain.length; i++) {
+    const lvl = chain[i], next = chain[i + 1];
+    let branch = null;
+    for (const e of sortEntries(lvl.entries)) {
+      const row = nodeRow(e, 0, lvl.where);
+      host.appendChild(row);
+      if (next && e.path === next.path) branch = row;   // came down here
+    }
+    // Descend only once this level is fully drawn. Switching hosts inside
+    // the loop put every sibling that came AFTER the branch inside the
+    // branch's own box: in a folder of 730 entries whose second row is the
+    // one you came down, the 728 below it were rendered as that folder's
+    // children, and the folder's real contents ended up beneath them --
+    // which is why a file written a minute ago appeared at the bottom of
+    // the tree with the sort working perfectly.
+    if (!branch) break;
+    branch.querySelector(".tw").textContent = "▾";
+    const kids = document.createElement("div");
+    kids.className = "kids";
+    branch.after(kids);
+    host = kids;
+  }
+  // Move the tree only. scrollIntoView walks up and scrolls whatever else
+  // it finds on the way, which is how landing on a file near the bottom of
+  // the tree arrived with the document already scrolled down.
+  const here = treeEl.querySelector(".n.here");
+  if (here) treeEl.scrollTop = Math.max(0, here.offsetTop - treeEl.clientHeight / 2);
+}
+
+rootSel.onchange = () => { treeEl.dataset.loaded = ""; openTo(rootSel.value); };
+
+// --- swapping the document without reloading the page --------------------
+// Following a file link used to reload everything: the tree was rebuilt,
+// every folder you had opened folded again, and the scroll position went
+// back to the top of a tree you had walked down. Only the document actually
+// changes, so only the document is replaced.
+const mainPane = document.querySelector("main");
+const hdrName = document.querySelector("header .n");
+const hdrSize = document.querySelector("header .s");
+const hdrPath = document.querySelector("header .p");
+const hdrRaw = document.querySelector('header a[href^="file?"]');
+const extraStyle = document.createElement("style");
+extraStyle.nonce = (document.currentScript || {}).nonce || "";
+document.head.appendChild(extraStyle);
+
+function markHere(path) {
+  HERE = path;
+  for (const n of treeEl.querySelectorAll(".n.here")) n.classList.remove("here");
+  const hit = treeEl.querySelector('.n[data-path="' + CSS.escape(path) + '"]');
+  if (hit) hit.classList.add("here");
+}
+
+async function loadDoc(path, push, raw) {
+  let d;
+  try {
+    const r = await fetch("api/doc?path=" + encodeURIComponent(path)
+                          + (raw ? "&raw=1" : ""));
+    d = await r.json();
+  } catch (e) {
+    window.location = "file?path=" + encodeURIComponent(path);   // let the
+    return;                                                      // browser try
+  }
+  if (d.kind === "raw") { window.location = d.url; return; }     // an image
+  if (d.error || !d.body) {
+    window.location = "file?path=" + encodeURIComponent(path);
+    return;
+  }
+  extraStyle.textContent = d.extra || "";
+  mainPane.innerHTML = d.body;
+  hdrName.textContent = d.name;
+  hdrSize.textContent = d.size;
+  hdrPath.innerHTML = d.crumbs;          // built and escaped by the server
+  hdrRaw.href = d.raw;
+  hdrRaw.textContent = d.rawlabel;
+  document.title = d.name;
+  mainPane.scrollTop = 0;                // a document opens at its beginning
+  typeset(mainPane);
+  paint(mainPane);
+  sortRows();                            // a folder arrives in name order
+  hereDir = d.dir || hereDir;
+  markHere(d.path);
+  cmtDoc(d.session);                     // this document's notes, and its session
+  if (push !== false) {
+    history.pushState({ path: d.path, raw: !!raw }, "",
+                      "file?path=" + encodeURIComponent(d.path)
+                      + (raw ? "&view=source" : ""));
+  }
+}
+
+// A link to something on this machine swaps the pane; raw, and anything
+// else, is left to the browser.
+function interceptLinks(scope) {
+  scope.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a");
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || a.target === "_blank") return;
+    const href = a.getAttribute("href") || "";
+    // "raw" swaps the source into this page rather than opening a bare
+    // text/plain document somewhere else: same tree, same place in it, and
+    // the link becomes the way back.
+    const RAW = "file?raw=1&path=";
+    if (href.startsWith(RAW)) {
+      e.preventDefault();
+      loadDoc(decodeURIComponent(href.slice(RAW.length)), true, true);
+      return;
+    }
+    if (!href.startsWith("file?path=")) return;
+    e.preventDefault();
+    loadDoc(decodeURIComponent(href.slice("file?path=".length)), true);
+  });
+}
+interceptLinks(mainPane);
+interceptLinks(document.querySelector("header"));
+
+if (new URL(window.location).searchParams.get("view") === "source") {
+  loadDoc(HERE, false, true);
+}
+
+window.addEventListener("popstate", (e) => {
+  const u = new URL(window.location);
+  const path = (e.state && e.state.path) || u.searchParams.get("path");
+  const raw = (e.state && e.state.raw) || u.searchParams.get("view") === "source";
+  if (path) loadDoc(path, false, raw);
+});
+
+
+// One handler for every copy button on the page, wherever the markup came
+// from: the button carries the link, so nothing has to be looked up. Plain
+// click copies the address you would send someone; shift-click copies the
+// path or URL as it is written, which is what you want for a local file.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest("button.cp");
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  let text = b.dataset.p || "";
+  if (!e.shiftKey) {
+    try { text = new URL(b.dataset.u, document.baseURI).href; }
+    catch (err) { text = b.dataset.u || text; }
+  }
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch (err) {
+    // No clipboard permission, or an insecure context: the old way.
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand("copy"); } catch (e2) {}
+    ta.remove();
+  }
+  b.classList.toggle("done", ok);
+  b.textContent = ok ? "✓" : "✗";
+  setTimeout(() => { b.classList.remove("done"); b.textContent = "⧉"; }, 1200);
+}, true);
+
+// Typeset the maths the renderer set aside. Deliberately after the fact and
+// deliberately optional: the server sends the LaTeX source, KaTeX turns it
+// into type if it loaded, and if the CDN is unreachable — no internet on the
+// tailnet, say — the source stays on screen exactly as it was, readable.
+function typeset(root) {
+  if (!window.katex) {
+    // Say so rather than leaving raw LaTeX in the prose looking like a
+    // rendering bug: this used to fail silently whenever the library did
+    // not arrive, and "maths does not work" was indistinguishable from
+    // "maths was never attempted".
+    for (const el of (root || document).querySelectorAll(".math, .imath")) {
+      el.classList.add("noks");
+      el.title = "KaTeX did not load — showing the LaTeX source";
+    }
+    return;
+  }
+  const els = (root || document).querySelectorAll(
+    ".math:not([data-tex]), .imath:not([data-tex])");
+  for (const el of els) {
+    el.dataset.tex = "1";
+    let tex = el.textContent.trim();
+    const display = el.classList.contains("math");
+    // B is one backslash, written as an escape on purpose. These templates
+    // are Python strings: a backslash-bracket pair written literally here
+    // loses a level on the way out, and JavaScript then reads what is left
+    // as a plain bracket. So the delimiter test never matched, nothing was
+    // stripped, and KaTeX was handed the delimiters as part of the formula.
+    // It rendered that as a parse error -- in red, which on screen looks
+    // exactly like maths that was never typeset at all.
+    const B = "\u005c";
+    for (const [open, close] of [[B + "[", B + "]"], ["$$", "$$"],
+                                 [B + "(", B + ")"]]) {
+      if (tex.startsWith(open) && tex.endsWith(close)) {
+        tex = tex.slice(open.length, -close.length).trim();
+        break;
+      }
+    }
+    try {
+      katex.render(tex, el, { displayMode: display, throwOnError: false,
+                              output: "html" });
+    } catch (e) {
+      el.dataset.tex = "err";        // leave the source visible, untouched
+    }
+  }
+}
+
+// Colour the code once the highlighter has arrived. Optional in the same
+// way the maths is: without it the source is still there, in a monospace
+// font, perfectly readable — just grey.
+// highlight.js ships no Lean, and Lean is what many documents here are
+// written around. A small grammar of its own: comments (nested, the way Lean
+// nests them), strings, the words that open a declaration, and the tactics
+// that fill a proof.
+function registerLean() {
+  if (!window.hljs || hljs.getLanguage("lean")) return;
+  hljs.registerLanguage("lean", (hljs) => ({
+    name: "Lean",
+    keywords: {
+      keyword:
+        "import export open namespace section end variable variables universe "
+        + "noncomputable private protected partial unsafe mutual macro macro_rules "
+        + "syntax notation infix infixl infixr prefix postfix set_option attribute "
+        + "def abbrev theorem lemma example instance class structure inductive "
+        + "deriving extends where with fun let rec have show from suffices calc "
+        + "match do if then else return try catch for in at by axiom opaque "
+        + "local scoped",
+      built_in:
+        "Type Sort Prop Nat Int Rat Real Complex Bool Char String List Array "
+        + "Option Except Id IO Unit Empty Sigma Subtype Set Finset Matrix Fin "
+        + "Function Decidable",
+      literal: "true false none some"
+    },
+    contains: [
+      hljs.COMMENT("/-", "-/", { contains: ["self"] }),
+      hljs.COMMENT("--", "$"),
+      { className: "string", begin: /"/, end: /"/, contains: [{ begin: /\./ }] },
+      { className: "meta", begin: /@\[/, end: /\]/ },
+      { className: "symbol", begin: /`+[A-Za-z_][A-Za-z0-9_.']*/ },
+      { className: "built_in", begin: TACTICS },
+      hljs.C_NUMBER_MODE
+    ]
+  }));
+}
+// The tactics, as one alternation: a proof is mostly these, and reading it
+// is mostly telling them from the terms they act on.
+const TACTICS = new RegExp("\\b(" + [
+  "simp", "simpa", "simp_all", "rw", "rwa", "rfl", "exact", "apply", "intro",
+  "intros", "refine", "constructor", "cases", "rcases", "rintro", "obtain",
+  "induction", "omega", "decide", "native_decide", "linarith", "nlinarith",
+  "positivity", "polyrith", "ring", "ring_nf", "field_simp", "norm_num",
+  "norm_cast", "push_cast", "gcongr", "aesop", "tauto", "trivial",
+  "contradiction", "assumption", "use", "ext", "funext", "congr", "subst",
+  "unfold", "dsimp", "change", "specialize", "generalize", "conv", "sorry",
+  "admit", "all_goals", "any_goals", "repeat", "first"
+].join("|") + ")\\b");
+
+function paint(root) {
+  if (!window.hljs) return;
+  registerLean();
+  for (const el of (root || document).querySelectorAll(
+         "pre.src code:not([data-hl]), pre.code:not([data-hl])")) {
+    el.dataset.hl = "1";
+    try { hljs.highlightElement(el); } catch (e) { /* leave it plain */ }
+  }
+}
+
+// --- notes on the document ------------------------------------------------
+// The same notes as on a conversation, on a file: select a passage, say what
+// you want done with it, keep reading, and send them together. A document
+// has no session of its own to send to, so the notes carry a choice of one
+// -- offered as the session that wrote the file, or one working in its
+// folder -- and go through the route a session's message box uses, so the
+// agent gets them exactly as if they had been typed there. Kept on this
+// device, per file, until sent.
+const COARSE = matchMedia("(pointer: coarse)").matches;
+const CMT_KINDS = {
+  ask:      { label: "Ask",          says: "Question about" },
+  explain:  { label: "Explain",      says: "Explain this" },
+  expand:   { label: "Expand",       says: "Expand on this" },
+  fix:      { label: "Fix",          says: "Fix this" },
+  wrong:    { label: "Incorrect",    says: "This is incorrect -- check it and correct it" },
+  needsfix: { label: "Needs fixing", says: "This needs fixing" },
+};
+const cmtsEl = document.getElementById("cmts"), cmtNew = document.getElementById("cmtnew");
+const cmtQ = document.getElementById("cmtq"), cmtText = document.getElementById("cmttext");
+const cmtKindEl = document.getElementById("cmtkind"), cmtList = document.getElementById("cmtlist");
+const cmtFoot = document.getElementById("cmtfoot"), cmtTo = document.getElementById("cmtto");
+const cmtWhy = document.getElementById("cmtwhy"), cmtMsg = document.getElementById("cmtmsg");
+const cmtSendBtn = document.getElementById("cmtsend"), cmtBar = document.getElementById("cmtbar");
+const NL = String.fromCharCode(10);
+let comments = [], selQuote = "";
+let peers = null, peersAt = 0;        // the sessions that can take a message
+let picked = "";                      // a target chosen by hand, for this document
+let cmtSending = false;
+
+function cmtKey() { return "roost.fnotes." + HERE; }
+function cmtLoad() {
+  comments = [];
+  try { comments = JSON.parse(localStorage.getItem(cmtKey()) || "[]"); } catch (e) {}
+  if (!Array.isArray(comments)) comments = [];
+}
+function cmtSave() {
+  try {
+    if (comments.length) localStorage.setItem(cmtKey(), JSON.stringify(comments));
+    else localStorage.removeItem(cmtKey());
+  } catch (e) {}
+}
+// A phone, or a window too narrow for a third column.
+function cmtNarrow() { return COARSE || window.innerWidth <= 900; }
+
+function cmtSay(text, bad, href) {
+  cmtMsg.textContent = text || "";
+  cmtMsg.classList.toggle("bad", !!bad);
+  if (text && href) {
+    const a = document.createElement("a");
+    a.href = href; a.textContent = "open";
+    cmtMsg.append(" \u2014 ", a);
+  }
+}
+
+// The choice of session. The server's default first, with its reason beside
+// it; then whatever else is running. Nothing chosen, nothing sent.
+async function cmtPeers() {
+  peersAt = Date.now();
+  try {
+    const r = await fetch("api/peers", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    peers = Array.isArray(j) ? j.map((x) => x && x.name).filter(Boolean) : [];
+    peersErr = false;
+  } catch (e) {
+    // Said, and asked again (docs/async.md, rule 7): dropped, the list
+    // read "no session is running" while a dozen were.
+    peers = peers || [];
+    peersErr = true;
+    setTimeout(cmtPeers, 5000);
+  }
+  cmtTargets();
+}
+let peersErr = false;
+function cmtTargets() {
+  const s = SESSION || {}, def = s.default || "";
+  const names = [];
+  for (const n of [def].concat(s.here || [],
+       (peers || []).slice().sort((a, b) => cmp(a.toLowerCase(), b.toLowerCase()))))
+    if (n && !names.includes(n)) names.push(n);
+  const want = picked && names.includes(picked) ? picked : def;
+  const opt = (label, value) => {
+    const o = document.createElement("option");
+    o.textContent = label; o.value = value;
+    cmtTo.appendChild(o);
+    return o;
+  };
+  cmtTo.textContent = "";
+  opt(names.length ? "choose a session" : peersErr ? "could not load sessions \u2014 retrying" : "no session is running", "").disabled = true;
+  for (const n of names) opt("@" + n, n);
+  cmtTo.value = want;
+  cmtWhy.textContent = want && want === def && s.why ? "@" + def + " " + s.why : "";
+  cmtSendBtn.disabled = !cmtTo.value || !comments.length || cmtSending;
+}
+cmtTo.onchange = () => { picked = cmtTo.value; cmtTargets(); };
+
+function cmtDraw() {
+  cmtList.textContent = "";
+  comments.forEach((c, i) => {
+    const k = CMT_KINDS[c.kind] ? c.kind : "ask";
+    const d = document.createElement("div");
+    d.className = "cmt k-" + k;
+    const tag = document.createElement("span");
+    tag.className = "tag"; tag.textContent = CMT_KINDS[k].label;
+    const q = document.createElement("div");
+    q.className = "q"; q.textContent = c.quote; q.title = "show it in the document";
+    q.onclick = () => cmtFind(c.quote);
+    const t = document.createElement("div");
+    t.className = "t"; t.textContent = c.text || "";
+    const ed = document.createElement("button");
+    ed.type = "button"; ed.className = "ed";
+    ed.textContent = c.text ? "edit" : "+ note";
+    ed.onclick = () => cmtCompose1(k, c.quote, i);
+    const x = document.createElement("button");
+    x.type = "button"; x.className = "x"; x.textContent = "\u00d7"; x.title = "remove";
+    x.onclick = () => { comments.splice(i, 1); cmtSave(); cmtDraw(); };
+    d.append(tag, q, t, ed, x);
+    cmtList.appendChild(d);
+  });
+  cmtSendBtn.textContent = "Send " + comments.length + " note" + (comments.length === 1 ? "" : "s");
+  cmtFoot.classList.toggle("gone", !comments.length);
+  // Shown while there is something in it: a note, one being written, or the
+  // word on where the last ones went.
+  const shown = comments.length > 0 || !cmtNew.classList.contains("gone") || !!cmtMsg.textContent;
+  cmtsEl.classList.toggle("gone", !shown);
+  document.body.classList.toggle("notes", shown);
+  if (shown && (peers === null || Date.now() - peersAt > 30000)) cmtPeers();
+  cmtTargets();
+}
+function cmtFind(q) {
+  const key = q.slice(0, 60);
+  const el = [...mainPane.querySelectorAll("p, li, pre, td, th, h1, h2, h3, h4, blockquote")]
+    .find((e) => e.textContent.replace(/\s+/g, " ").includes(key));
+  if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+// What is selected in the document, as one line, or null.
+function cmtSelected() {
+  const s = window.getSelection();
+  if (!s || s.isCollapsed || !s.rangeCount) return null;
+  const r = s.getRangeAt(0);
+  if (!mainPane.contains(r.commonAncestorContainer)) return null;
+  const text = s.toString().replace(/\s+/g, " ").trim();
+  return text.length >= 2 ? { text: text, range: r } : null;
+}
+function cmtBarMain(main) {
+  cmtBar.querySelectorAll(".main").forEach((b) => b.classList.toggle("gone", !main));
+  cmtBar.querySelectorAll(".mark").forEach((b) => b.classList.toggle("gone", main));
+}
+// The actions: beside the passage on a desktop; across the foot on a phone,
+// clear of the phone's own selection menu and above the notes if they show.
+function cmtOffer() {
+  const sel = cmtSelected();
+  if (!sel) { cmtBar.classList.add("gone"); cmtBarMain(true); return; }
+  selQuote = sel.text;
+  const was = cmtBar.classList.contains("gone");
+  cmtBar.classList.remove("gone");
+  if (was) cmtBarMain(true);
+  if (cmtNarrow()) {
+    cmtBar.classList.add("low");
+    cmtBar.style.left = ""; cmtBar.style.top = "";
+    cmtBar.style.bottom = ((cmtsEl.classList.contains("gone") ? 0 : cmtsEl.offsetHeight) + 10) + "px";
+    return;
+  }
+  cmtBar.classList.remove("low");
+  const r = sel.range.getBoundingClientRect();
+  const node = sel.range.startContainer;
+  const blk = (node.nodeType === 1 ? node : node.parentElement)
+    .closest("p, li, pre, td, th, h1, h2, h3, h4, blockquote, table") || mainPane;
+  const pane = mainPane.getBoundingClientRect();
+  const edge = mainPane.contains(blk) ? blk.getBoundingClientRect().right : pane.right;
+  cmtBar.style.bottom = "";
+  cmtBar.style.left = Math.max(pane.left + 8,
+    Math.min(pane.right - cmtBar.offsetWidth - 14, edge + 10)) + "px";
+  cmtBar.style.top = Math.max(pane.top + 6,
+    Math.min(window.innerHeight - cmtBar.offsetHeight - 20, r.top)) + "px";
+}
+let cmtTimer = 0;
+document.addEventListener("selectionchange", () => {
+  clearTimeout(cmtTimer);
+  cmtTimer = setTimeout(cmtOffer, 150);
+});
+mainPane.addEventListener("scroll", () => {
+  if (!cmtBar.classList.contains("gone")) cmtOffer();
+}, { passive: true });
+// Pressing a button must not clear the selection before it is read.
+cmtBar.addEventListener("pointerdown", (e) => e.preventDefault());
+cmtBar.addEventListener("mousedown", (e) => e.preventDefault());
+cmtBar.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.k === "mark") { cmtBarMain(false); return; }
+  if (b.dataset.k === "back") { cmtBarMain(true); return; }
+  const sel = cmtSelected();
+  const q = sel ? sel.text : selQuote;
+  if (!q || !CMT_KINDS[b.dataset.k]) return;
+  cmtBar.classList.add("gone");
+  try { window.getSelection().removeAllRanges(); } catch (err) {}
+  cmtCompose1(b.dataset.k, q, -1);
+});
+// The box for words: a question, or a note on one already added (i >= 0).
+function cmtCompose1(kind, quote, i) {
+  cmtNew.dataset.kind = kind;
+  cmtNew.dataset.quote = quote;
+  cmtNew.dataset.edit = String(i);
+  cmtKindEl.textContent = CMT_KINDS[kind].label;
+  cmtQ.textContent = quote;
+  cmtText.value = i >= 0 ? (comments[i].text || "") : "";
+  cmtText.placeholder = kind === "ask" ? "your question"
+    : "what you noticed, or why -- optional; Add sends it as it is";
+  cmtNew.classList.remove("gone");
+  cmtSay("");
+  cmtDraw();
+  cmtsEl.scrollTop = 0;
+  cmtText.focus();
+}
+function cmtClose() { cmtNew.classList.add("gone"); cmtDraw(); }
+function cmtAdd() {
+  const text = cmtText.value.trim();
+  const kind = cmtNew.dataset.kind || "ask";
+  const i = parseInt(cmtNew.dataset.edit || "-1", 10);
+  if (!text && kind === "ask") { cmtText.focus(); return; }
+  if (i >= 0 && comments[i]) comments[i].text = text;
+  else comments.push({ kind: kind, quote: cmtNew.dataset.quote || "", text: text, t: Date.now() });
+  cmtSave();
+  cmtClose();
+}
+document.getElementById("cmtadd").onclick = cmtAdd;
+document.getElementById("cmtcancel").onclick = cmtClose;
+cmtText.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey || (!COARSE && !e.shiftKey)) && !e.isComposing) {
+    e.preventDefault(); cmtAdd();
+  } else if (e.key === "Escape") cmtClose();
+});
+// The message the agent gets: which file, then what to do with each passage,
+// the passage quoted, any note under it. The path in full -- the session it
+// goes to may be working somewhere else.
+function cmtCompose(list) {
+  const lines = [list.length === 1 ? "On " + HERE + ":"
+                                   : "Notes on " + HERE + " -- please deal with each:", ""];
+  list.forEach((c, i) => {
+    const k = CMT_KINDS[c.kind] ? c.kind : "ask";
+    const q = c.quote.length > 400 ? c.quote.slice(0, 400) + "\u2026" : c.quote;
+    lines.push((list.length === 1 ? "" : (i + 1) + ". ") + CMT_KINDS[k].says + ": \u201c" + q + "\u201d");
+    (c.text || "").split(NL).filter((l) => l.trim()).forEach((l) => lines.push("   " + l));
+    lines.push("");
+  });
+  return lines.join(NL).trim();
+}
+// Sent, the notes go; refused -- no agent in front, or one stopped on a
+// question -- they stay, with the reason, to send again or somewhere else.
+async function cmtSend() {
+  const to = cmtTo.value, key = cmtKey();
+  if (!to || !comments.length || cmtSending) return;
+  cmtSending = true;
+  cmtSay("sending\u2026");
+  cmtTargets();
+  let err = "";
+  try {
+    const r = await fetch("api/say?name=" + encodeURIComponent(to), {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: cmtCompose(comments) }) });
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    err = j.error || (r.ok ? "" : "refused (" + r.status + ")");
+  } catch (e) { err = "could not send: " + e; }
+  cmtSending = false;
+  if (err) { cmtSay("not sent: " + err, true); cmtDraw(); return; }
+  // The document may have been swapped while this was on its way: the notes
+  // that went were the other one's, and these are not to be thrown away.
+  if (cmtKey() === key) comments = [];
+  try { localStorage.removeItem(key); } catch (e) {}
+  cmtSay("sent to @" + to, false, "t?name=" + encodeURIComponent(to));
+  cmtDraw();
+}
+cmtSendBtn.onclick = cmtSend;
+// Another document in the pane: its own notes, and its own session.
+function cmtDoc(session) {
+  SESSION = session || { default: "", why: "", here: [] };
+  picked = "";
+  cmtNew.classList.add("gone");
+  cmtBar.classList.add("gone");
+  cmtSay("");
+  cmtLoad();
+  cmtDraw();
+}
+window.addEventListener("resize", () => { if (!cmtBar.classList.contains("gone")) cmtOffer(); });
+cmtLoad();
+cmtDraw();
+
+window.addEventListener("load", () => {
+  typeset(document); paint(document);
+  sortRows();          // a listing the server rendered arrives in name order
+});
+</script>
+</body></html>

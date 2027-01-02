@@ -1,0 +1,1919 @@
+<!doctype html>
+<html lang="en">
+<head><script src="demo-data.js"></script><script src="demo.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="icon.png?s=64" type="image/png">
+<link rel="apple-touch-icon" href="icon.png?s=180">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0e0e11">
+<title>roost</title>
+<style nonce="nrPt6Zc5CJE5_Kae9z56d5C0">
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 1rem; background: #111214; color: #e8e8ea;
+         font: 17px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 1.1rem; font-weight: 600; color: #9a9aa0; margin: .2rem 0 1rem;
+       display: flex; align-items: center; gap: .55rem; }
+  /* Both controls are the same size and the same colour as the words around
+     them: a tap target on a phone, not a decoration. */
+  #hdr #home, #hdr #files {
+    display: inline-flex; align-items: center; gap: .4rem;
+    background: none; border: 0; padding: .3rem .4rem; margin: 0;
+    color: inherit; font: inherit; border-radius: 8px; cursor: pointer;
+    text-decoration: none; -webkit-tap-highlight-color: transparent; }
+  #hdr #files { margin-left: auto; color: #7aa7ff; }
+  #hdr #home:hover, #hdr #files:hover { background: rgba(255,255,255,.07); }
+  #hdr #home:active, #hdr #files:active { background: rgba(255,255,255,.12); }
+  #hdr #home svg, #hdr #files svg { display: block; }
+  #hdr .hint { font-weight: 400; color: #6f6f76; }
+  .waited { font-size: .68rem; font-weight: 600; color: #c9a7f0; white-space: nowrap;
+            border: 1px solid #4a3a66; border-radius: 999px; padding: .05rem .45rem; }
+  #hdr #new { color: #7aa7ff; margin-left: auto; }
+  /* Which build this is, small, before the buttons: it takes their place
+     at the right, and they follow it. */
+  #hdr #build { margin-left: auto; font-size: .72rem; font-weight: 400; color: #6f6f76;
+                font-variant-numeric: tabular-nums; white-space: nowrap; text-decoration: none; }
+  #hdr a#build:hover { color: #9aa0aa; text-decoration: underline; }
+  #hdr #build + #new { margin-left: .1rem; }
+  #hdr #cog { background: none; border: 0; padding: .3rem .4rem; margin: 0; color: #7aa7ff;
+              border-radius: 8px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  #hdr #cog svg { display: block; }
+  #hdr #cog:hover, #hdr #cog.on { background: rgba(255,255,255,.07); }
+  #manage { border: 1px solid #2c2c33; border-radius: 12px; background: #17181c;
+            padding: .7rem .8rem; margin: -.4rem 0 1rem; font-size: .9rem; }
+  #manage h2 { font-size: .95rem; font-weight: 600; margin: 0 0 .2rem; color: #e8e8ea; }
+  #manage .ag + .ag { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid #2c2c33; }
+  #manage .ver { color: #9a9aa0; }
+  #manage .ver b { color: #e8e8ea; font-weight: 600; }
+  #manage .names { color: #9a9aa0; font-size: .8rem; overflow-wrap: anywhere; margin: .15rem 0; }
+  #manage .btns { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .4rem; }
+  #manage .hstate.amber, #manage .rows .h-amber span { color: #e0a84a; }
+  #manage .hstate.red, #manage .rows .h-red span { color: #e0705c; font-weight: 600; }
+  #manage .hstate.ok { color: #8fd18a; }
+  #cog.warn { box-shadow: 0 0 0 2px #e0a84a inset; }
+  #cog.bad { box-shadow: 0 0 0 2px #e0705c inset; }
+  #manage label.opt { display: flex; align-items: center; gap: .5rem; color: #e8e8ea; padding: .25rem 0; }
+  #manage label.opt .beta { font-size: .7rem; letter-spacing: .04em; text-transform: uppercase; color: #e0b458;
+                            border: 1px solid #7a6330; border-radius: 999px; padding: 0 .4rem; flex: none; }
+  #manage label.opt input { width: 1.15rem; height: 1.15rem; flex: none; accent-color: var(--c-accent, #6aa9ff); }
+  #manage button { font: inherit; font-size: .82rem; font-weight: 600; color: #fff;
+                   background: #26262c; border: 1px solid #44444e; border-radius: 999px;
+                   padding: .35rem .8rem; cursor: pointer; }
+  #manage button.arm { background: #8a2f22; border-color: #c05a45; }
+  #manage button:disabled { opacity: .4; cursor: default; }
+  #manage .rows { margin-top: .5rem; font-size: .8rem; }
+  #manage .rows div { display: flex; gap: .5rem; padding: .1rem 0; }
+  #manage .rows i { flex: 0 0 9.5rem; font-style: normal; color: #e8e8ea; overflow-wrap: anywhere; }
+  #manage .rows span { color: #9a9aa0; }
+  #manage .rows .did span { color: #8fd18a; }
+  #manage .foot { margin-top: .7rem; display: flex; gap: .6rem; align-items: center; color: #9a9aa0; font-size: .8rem; }
+  /* The files link used to be the one thing pushed to the end; now the two
+     controls travel together. */
+  #hdr #files { margin-left: 0; }
+
+  /* The picker sits over the list rather than replacing it: it is a choice
+     about the list, and closing it should leave everything as it was. */
+  #picker { position: fixed; inset: 0; background: rgba(0,0,0,.55);
+            display: flex; align-items: flex-end; justify-content: center;
+            z-index: 20; }
+  #picker[hidden] { display: none; }
+  #picker .box { background: #16161a; border: 1px solid #2a2a31;
+                 border-radius: 14px 14px 0 0; width: min(46rem, 100%);
+                 max-height: 86vh; display: flex; flex-direction: column;
+                 padding: .8rem .9rem 1rem; gap: .55rem; }
+  @media (min-width: 700px) {
+    #picker { align-items: center; }
+    #picker .box { border-radius: 14px; }
+  }
+  #picker .ptop { display: flex; align-items: center; justify-content: space-between;
+                  color: #d8d8de; font-size: 1.05rem; }
+  #picker .ptop button { background: none; border: 0; color: #9a9aa0;
+                         font-size: 1.5rem; line-height: 1; cursor: pointer;
+                         padding: 0 .3rem; }
+  #picker input { background: #0e0e11; border: 1px solid #2a2a31; color: #f0efec;
+                  border-radius: 9px; padding: .55rem .6rem; font: inherit; }
+  #picker input:focus { outline: none; border-color: #3a5a9a; }
+  #pwhere { color: #8a8a93; font-size: .85rem; overflow-wrap: anywhere; }
+  #plist { overflow-y: auto; -webkit-overflow-scrolling: touch;
+           border: 1px solid #23232a; border-radius: 10px; min-height: 6rem; }
+  #plist .prow { display: flex; align-items: center; gap: .45rem; width: 100%;
+                 color: #f0efec; font: inherit; text-align: left;
+                 padding: .42rem .6rem; cursor: pointer; }
+  #plist .prow:hover { background: rgba(255,255,255,.05); }
+  #plist .prow.sel { background: rgba(122,167,255,.14); }
+  /* The twisty is its own tap target: opening a folder and choosing one are
+     different intentions, exactly as in the file view's tree. */
+  #plist .tw { color: #6f6f76; width: 1rem; flex: none; text-align: center; }
+  #plist .prow .nm { overflow-wrap: anywhere; }
+  #plist .prow .tag { font-size: .72rem; border-radius: 6px; padding: .05rem .35rem;
+                      border: 1px solid #2f4d2f; color: #8fc98f; }
+  #plist .prow .tag.on { border-color: #4a4a55; color: #8a8a93; }
+  /* Public is the one worth seeing before you work in it: what goes into a
+     public repository is out in the world. Private is the usual case and
+     carries no mark. */
+  #plist .prow .tag.pub { border-color: #8a6a1f; color: #e0b54a; }
+  #plist .prow .tag.arch { border-color: #4a4a55; color: #6f6f76; }
+  #ptabs { display: flex; border-bottom: 1px solid #2a2a31; }
+  #ptabs[hidden] { display: none; }
+  #ptabs button { flex: 1 1 0; background: none; border: 0; color: #8a8a93;
+                  font: inherit; padding: .55rem .4rem; cursor: pointer;
+                  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  #ptabs button.on { color: #cfe0ff; border-bottom-color: #7aa7ff; }
+  #plist .prow .desc { color: #6f6f76; font-size: .8rem; overflow: hidden;
+                       white-space: nowrap; text-overflow: ellipsis; min-width: 0;
+                       flex: 1 1 0; }
+  #plist .empty { color: #6f6f76; padding: .7rem; }
+  .pfoot { display: flex; gap: .5rem; flex-wrap: wrap; }
+  /* Which agent, as two words you can hit rather than a dropdown: there are
+     two, and the one in force should be readable without opening anything. */
+  #pagent { display: inline-flex; flex: none; border: 1px solid #2a2a31;
+            border-radius: 9px; overflow: hidden; }
+  #pagent button { background: none; border: 0; color: #8a8a93; font: inherit;
+                   padding: .55rem .7rem; cursor: pointer; }
+  #pagent button.on { background: #23304a; color: #cfe0ff; }
+  .pfoot #pname { flex: 1 1 auto; min-width: 0; }
+  .pnewrow { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center;
+             padding: .45rem 0 0; font-size: .85rem; }
+  .pnewrow[hidden] { display: none; }
+  #pnew { background: none; border: 1px solid #3a5a9a; color: #cfe0ff;
+          border-radius: 6px; padding: .3rem .6rem; font: inherit; }
+  #pnew.on { background: #23304a; }
+  .pfoot button { background: #23304a; border: 1px solid #3a5a9a; color: #cfe0ff;
+                  border-radius: 9px; padding: .55rem .8rem; font: inherit;
+                  cursor: pointer; }
+  .pfoot button[disabled] { opacity: .5; cursor: default; }
+  #pmsg { margin: 0; color: #c9a227; min-height: 1.2rem; font-size: .9rem; }
+  /* On a phone the hint is the first thing worth losing: the two icons and
+     the name have to stay reachable with a thumb. */
+  @media (max-width: 460px) { #hdr .hint { display: none; } }
+  /* A div, not a <button>: the card holds a link and a copy control, and
+     nesting interactive elements inside a button is invalid and stops the
+     link from being tappable. role/tabindex keep the keyboard behaviour. */
+  /* Card and copy sit side by side; the row owns the vertical rhythm so the
+     two stay exactly the same height (align-items: stretch). */
+  /* Deliberately not the card's colour: copy is a different action from
+     "press this session", so it must not read as part of the same surface. */
+  /* One card per row, full width. The controls used to be full-height columns
+     beside it, which on a phone left ~100px for the card and wrapped every
+     label to one word per line. They are now a compact action bar inside it. */
+  /* Card, restart, copy always in one row, buttons on the right. They shrink
+     on narrow screens rather than wrapping underneath: at 390px that leaves
+     ~212px for the card, against ~100px for the original fixed widths which
+     wrapped every label to one word per line. */
+  .row { display: flex; flex-wrap: nowrap; align-items: stretch;
+         gap: .45rem; margin: .55rem 0; }
+  .sess { display: block; flex: 1 1 auto; min-width: 0;
+          padding: .75rem .85rem; border: 0;
+         border-radius: 14px; font: inherit; color: #fff; text-align: left;
+         cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  /* Status colours. These were lost when the card layout was rewritten: the
+     classes were still being applied in render(), but their definitions had
+     gone with the old CSS block, so every card came out unstyled. */
+  .gray   { background: #4a4a50; }
+  .yellow { background: #b8860b; }
+  .green  { background: #2e7d32; }
+  /* In a turn, looking in on a job now and then: darker, towards the blue. */
+  .pine   { background: #1d5a4a; }
+  /* Running, state not known (a harness roost cannot read it of yet). */
+  .slate  { background: #3a4654; }
+  /* Waiting for you, rather than working. */
+  .blue   { background: #1f4e79; }
+  /* Stopped on a question and going nowhere until it is answered. */
+  .purple { background: #5b3a8e; }
+  .orange { background: #cc5a1e; }
+  .top { display: flex; align-items: center; gap: .5rem; }
+  /* Star sits at the right end of the card's title line. */
+  .star { margin-left: auto; flex: none; font-size: 1.15rem; line-height: 1;
+          color: rgba(255,255,255,.35); cursor: pointer; user-select: none;
+          padding: 0 .1rem; -webkit-tap-highlight-color: transparent; }
+  .star.on { color: #ffd257; }
+  /* Codex terminals: same list, visibly not a Claude session. */
+  .codex { background: #1e2a3a; border: 1px solid #35506e; }
+
+  .codex.stopped { background: #191c22; border-color: #2c313b; }
+  .kind { font-size: .68rem; letter-spacing: .02em;
+          color: rgba(255,255,255,.6); border: 1px solid rgba(255,255,255,.22);
+          border-radius: 999px; padding: .08rem .45rem; flex: none;
+          white-space: nowrap; }
+  .grip { flex: none; width: 1.5rem; text-align: center; cursor: grab;
+         color: rgba(255,255,255,.45); font-size: 1rem; line-height: 1;
+         user-select: none; touch-action: none; }
+  .grip:active { cursor: grabbing; }
+  /* A finger needs something to aim at. The column widens where there is no
+     mouse; a press held anywhere on the card picks it up as well. */
+  @media (pointer: coarse) {
+    .grip { width: 2.6rem; font-size: 1.35rem; }
+  }
+  /* Lifted while it is in the air, and no transition on the card itself:
+     it should sit under the pointer exactly, not chase it. */
+  .row.dragging .sess { box-shadow: 0 .5rem 1.4rem #000a;
+                        outline: 1px solid rgba(255,255,255,.18); }
+  .name { font-size: 1.15rem; font-weight: 650; }
+  .sess small { display: block; font-size: .8rem; font-weight: 400;
+         opacity: .9; margin-top: .2rem; }
+  .sess small.snip { font-style: italic; opacity: .6; font-size: .72rem;
+         margin-top: .3rem; overflow: hidden; display: -webkit-box;
+         -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .row.dragging { opacity: .85; }
+  .row.dragging .sess { outline: 2px dashed rgba(255,255,255,.5); outline-offset: -3px; }
+  /* Pills, not slabs: readable but clearly secondary to the card itself. */
+  /* Siblings of the card again, so they sit beside it and match its height. */
+  .row > button { flex: 0 0 auto; font: inherit; font-size: .78rem;
+         font-weight: 700; padding: 0 1.1rem; border-radius: 14px;
+         cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  /* The other sessions of a row, beside the one shown: where Start and Stop
+     used to sit, and shaped like them, in their own state's colour. */
+  .row > .peer { color: #fff; border: 1px solid rgba(255,255,255,.22); opacity: .82;
+                 max-width: 8rem; overflow: hidden; text-overflow: ellipsis;
+                 white-space: nowrap; font-size: .74rem; padding: 0 .7rem; }
+  .row > .peer:hover { opacity: 1; }
+  /* Sideways is the pill's own gesture; up and down still scroll the page. */
+  .row > .peer { touch-action: pan-y; }
+  .row > .hdrag { opacity: 1; position: relative; z-index: 5; cursor: grabbing;
+                  box-shadow: 0 .4rem 1.2rem #000a; outline: 2px dashed rgba(255,255,255,.5); }
+  /* Flipped to: slides in from the side it came from. */
+  .sess.in-l { animation: in-l .18s ease-out; }
+  .sess.in-r { animation: in-r .18s ease-out; }
+  @keyframes in-l { from { transform: translateX(-24px); opacity: .4; } }
+  @keyframes in-r { from { transform: translateX(24px); opacity: .4; } }
+  /* What a tap on a card offers, on top of it. */
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem;
+          margin: -.1rem 0 .55rem; }
+  /* With a mouse and the width for it, at the right of the card's first
+     line and over it, not a row of their own above it: a click made the
+     card a line taller and moved every card below, and the next click
+     landed on a different one. On a phone there is not the width, and the
+     row stays. */
+  @media (min-width: 700px) and (pointer: fine) {
+    .sess { position: relative; }
+    .sess > .acts { position: absolute; top: .42rem; right: .6rem; z-index: 2; margin: 0;
+                    max-width: calc(100% - 1.2rem); justify-content: flex-end;
+                    background: inherit; border-radius: 10px; padding: .12rem 0 .12rem .7rem; }
+    .sess > .acts .q.why { text-align: right; }
+  }
+  .acts button { font: inherit; font-size: .8rem; font-weight: 700; color: #fff;
+                 padding: .38rem .85rem; border-radius: 999px; cursor: pointer;
+                 background: rgba(0,0,0,.32); border: 1px solid rgba(255,255,255,.3);
+                 -webkit-tap-highlight-color: transparent; }
+  .acts button.open { background: #fff; color: #111; border-color: #fff; }
+  .acts button.arm { background: #8a2f22; border-color: #c05a45; }
+  /* Work going on out of sight (docs/async.md): the one pulse. */
+  .acts button.busy { animation: actbusy 1s ease-in-out infinite alternate; }
+  @keyframes actbusy { from { opacity: 1; } to { opacity: .45; } }
+  .acts .still { font-size: .78rem; color: #cfcfd4; margin-left: .3rem; }
+  .acts .still.bad { color: #ffb4a6; }
+  .acts button:disabled { opacity: .35; cursor: default; }
+  .acts .q { font-size: .8rem; opacity: .85; }
+  .acts .q.why { flex: 1 1 100%; }
+  .acts .q.why:empty { display: none; }
+  /* 16px, or a phone zooms the page in when the box is tapped. */
+  .acts input.newname { flex: 1 1 8rem; min-width: 6rem; font: inherit; font-size: 16px;
+                        padding: .3rem .5rem; border-radius: 8px; color: #fff;
+                        background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.5); }
+  #msg { min-height: 1.4rem; color: #9a9aa0; font-size: .85rem; }
+  /* On a phone the two labels ate ~150px of a 390px screen laid out
+     horizontally, squeezing the card until its caption wrapped to three
+     lines. Turned on their side they read the same but cost ~30px each,
+     which gives the card back ~115px. Words, not glyphs: "restart" is
+     unambiguous in a way that a symbol is not. */
+  @media (max-width: 560px) {
+    .row > button {
+      writing-mode: vertical-rl; text-orientation: mixed;
+      display: flex; align-items: center; justify-content: center;
+      min-width: 0; width: 1.9rem; padding: .4rem 0;
+      font-size: .72rem; letter-spacing: .01em;
+      /* Sideways, a wrap would start a second column and overflow the
+         fixed width, so keep each label on one line. */
+      white-space: nowrap; overflow: hidden;
+    }
+    .row > .peer { max-width: none; max-height: 9rem; text-overflow: ellipsis; padding: .5rem 0; }
+  }
+</style>
+</head>
+<body>
+<!-- Two controls, not five links. "codex" and "terminals" were separate
+     ways into things a card already opens; the words "files" and "logs"
+     were a menu where two icons say the same in the space of one. -->
+<h1 id="hdr">
+  <button id="home" type="button" title="roost — back to the sessions">
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <!-- the app icon, drawn the same way: a remote control, sending -->
+      <g fill="none" stroke="currentColor" stroke-width="1.6"
+         stroke-linecap="round">
+        <path d="M14.4 3.6a5.2 5.2 0 0 1 3.7 3.7"/>
+        <path d="M15.2 0.9a8 8 0 0 1 5.9 5.9"/>
+      </g>
+      <rect x="4.6" y="7.4" width="8.2" height="15.2" rx="2.2"
+            fill="currentColor"/>
+      <circle cx="8.7" cy="10.8" r="1.35" fill="#d8503c"/>
+      <g fill="#14141a">
+        <circle cx="7.1" cy="14.6" r="0.85"/><circle cx="10.3" cy="14.6" r="0.85"/>
+        <circle cx="7.1" cy="17.2" r="0.85"/><circle cx="10.3" cy="17.2" r="0.85"/>
+        <circle cx="7.1" cy="19.8" r="0.85"/><circle cx="10.3" cy="19.8" r="0.85"/>
+      </g>
+    </svg>
+    <span>roost</span>
+  </button>
+  <span class="hint">tap a session for its actions</span>
+  <span id="build" title="roost build #0102-0219 (02:19)">build #0102-0219</span>
+  <button id="new" type="button" title="new session — pick a repository">
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"
+         fill="none" stroke="currentColor" stroke-width="1.9"
+         stroke-linecap="round">
+      <path d="M12 5.5v13M5.5 12h13"/>
+    </svg>
+  </button>
+  <a id="files" href="file?tree=1" target="_blank"
+     title="files — the tree, and every session's folder (opens a tab)">
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 6.4a1.6 1.6 0 0 1 1.6-1.6h3.4l1.8 2h4.8a1.6 1.6 0 0 1 1.6 1.6v2.2"/><path d="M2.6 6.4v11.2a1.6 1.6 0 0 0 1.6 1.6h4.2"/><path d="M12.6 9.2v9.2M12.6 12.4h3.2M12.6 18.4h3.2"/><circle cx="18.4" cy="12.4" r="1.8"/><circle cx="18.4" cy="18.4" r="1.8"/></svg>
+  </a>
+  <button id="cog" type="button" title="manage — installed versions, restart sessions"
+          aria-label="manage sessions" aria-expanded="false">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+         stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3"/>
+      <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/>
+    </svg>
+  </button>
+</h1>
+<!-- Management, behind the cog: what is installed, which sessions are still
+     on something older, and a restart for them. Drawn by the script. -->
+<div id="manage" hidden></div>
+<div id="list"></div>
+<p id="msg"></p>
+
+<!-- The picker. A session is a folder on this machine, so choosing one is
+     browsing to it: the tree starts at src_dir (what onboarding.sh wrote)
+     and cannot leave it. Search is there because src_dir is somebody's whole
+     working life and clicking down to one repository is slow on a phone. -->
+<div id="picker" hidden>
+  <div class="box">
+    <div class="ptop"><strong>new session</strong>
+      <button id="pclose" type="button" title="close">&times;</button></div>
+    <!-- Two ways to a session, as two tabs: a folder already on this
+         machine (or a new repository made in one), or a repository on
+         GitHub, cloned here first. Shown only with repo_sources set. -->
+    <div id="ptabs" role="tablist" hidden>
+      <button id="ptlocal" type="button" role="tab" class="on">on this machine</button>
+      <button id="ptgh" type="button" role="tab">clone from GitHub</button>
+    </div>
+    <input id="pq" type="search" placeholder="search repositories under the root"
+           autocomplete="off" spellcheck="false">
+    <div id="pwhere"></div>
+    <div id="plist"></div>
+    <div class="pnewrow">
+      <button id="pnew" type="button">+ new repository</button>
+      <label id="ptmpll" hidden><input type="checkbox" id="ptmpl" checked>
+        CLAUDE.md from template</label>
+    </div>
+    <div class="pfoot">
+      <span id="pagent" role="group" aria-label="which agent">
+        <button id="pclaude" type="button" class="on">Claude Code</button>
+        <button id="pcodex" type="button">codex</button>
+      </span>
+      <input id="pname" placeholder="card name" autocomplete="off" spellcheck="false">
+      <button id="pgo" type="button">choose a repository</button>
+    </div>
+    <p id="pmsg"></p>
+  </div>
+</div>
+<script nonce="nrPt6Zc5CJE5_Kae9z56d5C0">
+// Initial status is baked into the page: first paint costs a single request.
+const INIT = [{"name": "atlas", "label": "atlas", "state": "dead", "cc": "", "rc": false, "count": 0, "model": "", "link": "", "kind": "claude", "href": "", "dir": "/home/demo/src/atlas", "note": "", "ask": "", "snip": "", "fw": 0, "owes": "", "fav": false}, {"name": "orbit", "label": "orbit", "state": "dead", "cc": "", "rc": false, "count": 0, "model": "", "link": "", "kind": "claude", "href": "", "dir": "/home/demo/src/orbit", "note": "", "ask": "", "snip": "", "fw": 0, "owes": "", "fav": false}, {"name": "ledger", "label": "ledger", "state": "dead", "cc": "", "rc": false, "count": 0, "model": "", "link": "", "kind": "claude", "href": "", "dir": "/home/demo/src/ledger", "note": "", "ask": "", "snip": "", "fw": 0, "owes": "", "fav": false}, {"name": "term:atlas-cx", "label": "atlas-cx", "kind": "codex", "harness": "codex", "hlabel": "codex", "state": "stopped", "cc": "idle", "rc": false, "count": 0, "model": "", "link": "", "note": "", "ask": "", "snip": "export ROOST_NAME=atlas-cx; cd /home/demo/src/atlas \u0026\u0026 codex", "href": "t?name=atlas-cx", "fw": 0, "owes": "", "dir": "/home/demo/src/atlas", "fav": false}, {"name": "term:orbit-gk", "label": "orbit-gk", "kind": "codex", "harness": "grok", "hlabel": "Grok Build", "state": "stopped", "cc": "unknown", "rc": false, "count": 0, "model": "", "link": "", "note": "", "ask": "", "snip": "export ROOST_NAME=orbit-gk; cd /home/demo/src/orbit \u0026\u0026 grok", "href": "t?name=orbit-gk", "fw": 0, "owes": "", "dir": "/home/demo/src/orbit", "fav": false}, {"name": "term:quill", "label": "quill", "kind": "codex", "harness": "codex", "hlabel": "codex", "state": "stopped", "cc": "busy", "rc": false, "count": 0, "model": "", "link": "", "note": "", "ask": "", "snip": "export ROOST_NAME=quill; cd /home/demo/src/quill \u0026\u0026 codex", "href": "t?name=quill", "fw": 0, "owes": "", "dir": "/home/demo/src/quill", "fav": false}];
+// A tap shows a card's actions; these name the one that fits, in the words
+// on its button. They used to say what a tap did, and a tap no longer
+// opens anything.
+const HINT = { dead:  "not running — start launches it",
+               shell: "session up but not running yet — "
+                      + "open for the terminal, start relaunches it",
+               // A codex terminal has no /rc bridge and no model to report;
+               // its states are the dtach socket's, not tmux's. Without
+               // these two the lookup missed and the card said "undefined".
+               running: "open for the terminal and its history",
+               stopped: "not started — start launches it" };
+
+function describe(s) {
+  if (s.state != "claude") return HINT[s.state] || s.state;
+  // "waiting" is Claude Code's word for a modal it cannot pass; say what it
+  // means, since the card is purple and the reason should be readable.
+  if (s.cc === "waiting")
+    return (s.ask ? "asking: " + s.ask : "stopped on a question")
+         + " — answer it in the terminal"
+         + (s.model ? " · " + s.model : "");
+  return (s.cc || "running")
+       + (s.model ? " · " + s.model : "")
+       + (s.count > 1 ? " · " + s.count + " parallel sessions" : "")
+       + (s.rc ? " · remote control ON — start re-sends the link"
+               : " · remote control off — start sends /rc");
+}
+
+
+// Dragging a card, the way a board does it.
+//
+// The old version re-inserted the row into the DOM on every pointer move, so
+// the thing under your finger kept changing size and position as you moved —
+// which is what made it feel like it was fighting you. Nothing moves in the
+// DOM until you let go. While dragging:
+//
+//   the card follows the pointer, on a transform, lifted and unanimated
+//   the others slide out of its way, on transforms, with a transition
+//   the target index comes from the geometry captured when the drag began,
+//     so it does not drift as things move
+//
+// One order is committed at the end, and the server is told once.
+let dragging = null;
+let lastDragEnd = 0;
+
+function beginDrag(row, ev) {
+  const list = row.parentNode;
+  const rows = Array.from(list.children);
+  const rects = rows.map((r) => r.getBoundingClientRect());
+  const from = rows.indexOf(row);
+  dragging = {
+    row, list, rows, rects, from, to: from,
+    startY: ev.clientY, h: rects[from].height + 10,   // 10 = the row gap
+    pointerId: ev.pointerId, moved: false,
+  };
+  row.classList.add("dragging");
+  row.style.transition = "none";
+  row.style.zIndex = "5";
+  row.style.position = "relative";
+  for (const r of rows) if (r !== row) r.style.transition = "transform .16s ease";
+  try { row.setPointerCapture(ev.pointerId); } catch (e) {}
+  // On the window, not on the grip. Capturing the pointer retargets every
+  // later event to the row, and the grip is a CHILD of the row -- so the
+  // grip's own move handler stopped firing the moment the drag began, and
+  // what kept it working on a desktop was only that the mouse happened to
+  // stay over a 24px column. A finger does not.
+  window.addEventListener("pointermove", onDragMove, { passive: false });
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+  // A touch that has not yet scrolled can still be stopped from scrolling.
+  // This is what lets a card be picked up from the middle of a scrollable
+  // list without the list running away underneath it.
+  window.addEventListener("touchmove", blockScroll, { passive: false });
+}
+
+function onDragMove(ev) {
+  if (!dragging || ev.pointerId !== dragging.pointerId) return;
+  ev.preventDefault();
+  moveDrag(ev);
+}
+
+function blockScroll(ev) { if (dragging) ev.preventDefault(); }
+
+function moveDrag(ev) {
+  const d = dragging;
+  if (!d) return;
+  const dy = ev.clientY - d.startY;
+  if (Math.abs(dy) > 3) d.moved = true;
+  d.row.style.transform = "translateY(" + dy + "px)";
+
+  // Where would it land? Compare the dragged card's centre against the
+  // centres the other rows had before anything moved.
+  // Against the neighbour's near edge, not its centre. Against centres you
+  // had to drag a whole row before anything gave way, which reads as the
+  // card refusing to move; against edges it steps aside at about 60%.
+  const centre = d.rects[d.from].top + d.rects[d.from].height / 2 + dy;
+  let to = d.from;
+  for (let i = 0; i < d.rows.length; i++) {
+    if (i === d.from) continue;
+    const r = d.rects[i];
+    if (i < d.from && centre < r.top + r.height) to = Math.min(to, i);
+    if (i > d.from && centre > r.top) to = Math.max(to, i);
+  }
+  d.to = to;
+
+  // Everything between here and there steps aside by one row.
+  for (let i = 0; i < d.rows.length; i++) {
+    if (i === d.from) continue;
+    let shift = 0;
+    if (to < d.from && i >= to && i < d.from) shift = d.h;
+    else if (to > d.from && i > d.from && i <= to) shift = -d.h;
+    d.rows[i].style.transform = shift ? "translateY(" + shift + "px)" : "";
+  }
+}
+
+async function endDrag(ev) {
+  const d = dragging;
+  if (!d) return;
+  dragging = null;
+  window.removeEventListener("pointermove", onDragMove);
+  window.removeEventListener("pointerup", endDrag);
+  window.removeEventListener("pointercancel", endDrag);
+  window.removeEventListener("touchmove", blockScroll);
+  // A card opens its session on click, and a click follows every pointerup.
+  // Without this, letting go of a dragged card opened a terminal.
+  lastDragEnd = Date.now();
+  try { d.row.releasePointerCapture(d.pointerId); } catch (e) {}
+  for (const r of d.rows) { r.style.transition = ""; r.style.transform = ""; }
+  d.row.classList.remove("dragging");
+  d.row.style.zIndex = ""; d.row.style.position = "";
+  if (d.to === d.from || !d.moved) return;          // a tap, or put back
+
+  const ref = d.rows[d.to];
+  d.list.insertBefore(d.row, d.to > d.from ? ref.nextSibling : ref);
+  // Every card of every row, in row order: a row holds all the sessions of
+  // its folder, and the server refuses an order that leaves any out.
+  const names = Array.from(d.list.children).flatMap((r) =>
+    r.dataset.names ? JSON.parse(r.dataset.names) : [r.dataset.name]);
+  try {
+    const res = await fetch("api/reorder", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names }),
+    });
+    const j = await res.json();
+    document.getElementById("msg").textContent = j.result || j.error;
+    if (j.error) refresh();          // server refused — resync with the truth
+  } catch (err) {
+    document.getElementById("msg").textContent = "reorder failed: " + err;
+    refresh();
+  }
+}
+
+// Picking a card up with a finger. The grip is a 24px column on a card that
+// is about to move; on a phone that is not a target, it is a dare. So a
+// press held on the card itself picks it up, the way a board app does: hold
+// still for a third of a second and the card comes with you, move before
+// that and it was a scroll, let go before that and it was a tap.
+const HOLD_MS = 320, HOLD_SLOP = 10;
+
+function armHold(row, card) {
+  let timer = null, sx = 0, sy = 0, id = null;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  card.addEventListener("pointerdown", (e) => {
+    // The mouse has the grip, and a mouse held still on a card is not asking
+    // for anything. The star is a target of its own.
+    if (e.button || e.pointerType === "mouse") return;
+    if (e.target.closest && e.target.closest(".star")) return;
+    sx = e.clientX; sy = e.clientY; id = e.pointerId;
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      if (dragging) return;
+      axisDrag(row, card, sx, sy, id);
+      // Say it has been picked up. Without the buzz there is nothing to tell
+      // you the hold worked except the card moving, which is too late.
+      try { navigator.vibrate && navigator.vibrate(12); } catch (err) {}
+    }, HOLD_MS);
+  });
+  card.addEventListener("pointermove", (e) => {
+    if (timer && (Math.abs(e.clientX - sx) > HOLD_SLOP ||
+                  Math.abs(e.clientY - sy) > HOLD_SLOP)) cancel();
+  });
+  card.addEventListener("pointerup", cancel);
+  card.addEventListener("pointercancel", cancel);
+  card.addEventListener("pointerleave", cancel);
+}
+
+function gripFor(row) {
+  const g = document.createElement("div");
+  g.className = "grip";
+  g.textContent = "⣿";
+  g.title = "drag to reorder";
+  g.onclick = (e) => e.stopPropagation();   // never open the terminal
+  g.onpointerdown = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    axisDrag(row, g.closest(".sess"), e.clientX, e.clientY, e.pointerId);
+  };
+  return g;
+}
+
+// Pinning. Stored server-side rather than in localStorage, so the order is
+// the same on the phone and the desktop.
+function starFor(s) {
+  const st = document.createElement("span");
+  st.className = "star" + (s.fav ? " on" : "");
+  st.textContent = s.fav ? "★" : "☆";
+  st.title = s.fav ? "unpin" : "pin to top";
+  st.onclick = async (e) => {
+    e.stopPropagation();          // never trigger the card's own action
+    const on = !s.fav;
+    st.className = "star" + (on ? " on" : "");
+    st.textContent = on ? "★" : "☆";
+    try {
+      await fetch("api/favorite?name=" + encodeURIComponent(s.name)
+                  + "&on=" + (on ? 1 : 0), { method: "POST" });
+    } catch (err) { /* the refresh below will resync */ }
+    refresh();
+  };
+  return st;
+}
+
+
+// Rows by folder. The sessions working in one folder -- beta and its Claude
+// fork betacc2, alpha and alphacc2 -- share a row: one card shown, the others
+// as pills on either side, where Start and Stop used to sit. A pill, or a
+// swipe across the card on a phone, flips to that session. Which one a row
+// shows is remembered on this device.
+var LAST = [];
+var OPEN_ACT = null;                 // the card whose actions are showing
+let FLIP = null;                     // {key, from: "l" | "r"}: slide the next draw in
+let lastSwipe = 0;
+const ROWCUR_KEY = "roost.rowcur";
+let ROWCUR = {};
+try { ROWCUR = JSON.parse(localStorage.getItem(ROWCUR_KEY) || "{}") || {}; } catch (e) {}
+function rowcurSet(key, name) {
+  ROWCUR[key] = name;
+  try { localStorage.setItem(ROWCUR_KEY, JSON.stringify(ROWCUR)); } catch (e) {}
+}
+function isDown(s) { return s.kind === "codex" ? s.state !== "running" : s.state === "dead"; }
+function colourOf(s) {
+  if (isDown(s)) return "gray";
+  return s.cc === "waiting" ? "purple" : s.cc === "idle" ? "blue" : s.cc === "watching" ? "pine"
+       : s.cc === "unknown" ? "slate" : "green";
+}
+// The agent programs that may be started: the two there always were, and
+// what has been switched on in the cog and is installed (api/harnesses).
+let HARNESSES = [{ name: "claude", label: "Claude Code" }, { name: "codex", label: "codex" }];
+const hLabel = (n) => (HARNESSES.find((h) => h.name === n) || {}).label || n;
+async function harnessLoad() {
+  try {
+    const all = await (await fetch("api/harnesses", { cache: "no-store" })).json();
+    if (!Array.isArray(all)) return null;
+    HARNESSES = all.filter((h) => h.on && h.installed).map((h) => ({ name: h.name, label: h.label }));
+    if (typeof pagentDraw === "function") pagentDraw();
+    return all;
+  } catch (e) { return null; }
+}
+
+function render(sessions) {
+  // Not under a question a card is asking -- which agent to fork as, the
+  // name to rename to. The timed refresh already holds off for one, but a
+  // refresh asked for earlier can answer late: on a slow phone link it
+  // arrived after the rename box had opened, redrew the card, and the box
+  // and what was typed in it were gone. The next refresh draws this.
+  if (document.querySelector("#list .acts.arm")) return;
+  LAST = sessions;
+  const list = document.getElementById("list");
+  list.innerHTML = "";
+  const keys = [], by = {};
+  for (const s of sessions) {
+    const key = s.dir || ("card:" + s.name);
+    if (!by[key]) { by[key] = []; keys.push(key); }
+    by[key].push(s);
+  }
+  for (const key of keys) {
+    const members = by[key];
+    // The one chosen here before, else the first one running, else the first.
+    const cur = members.find((m) => m.name === ROWCUR[key])
+             || members.find((m) => !isDown(m)) || members[0];
+    const at = members.indexOf(cur);
+    const row = document.createElement("div");
+    row.className = "row" + (members.length > 1 ? " multi" : "");
+    row.dataset.name = cur.name;
+    row.dataset.names = JSON.stringify(members.map((m) => m.name));
+    members.slice(0, at).forEach((m) => row.appendChild(peerFor(m, key, "l")));
+    const card = cardFor(cur, row);
+    if (FLIP && FLIP.key === key) card.classList.add("in-" + FLIP.from);
+    swipeFor(card, members, at, key);
+    row.appendChild(card);
+    members.slice(at + 1).forEach((m) => row.appendChild(peerFor(m, key, "r")));
+    list.appendChild(row);
+  }
+  FLIP = null;
+}
+
+// A session of the row not shown: its name, in its state's colour, so one
+// that is waiting on you is seen without flipping to it.
+function peerFor(m, key, side) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "peer " + colourOf(m);
+  b.dataset.name = m.name;
+  b.textContent = "@" + (m.label || m.name);
+  b.title = "show @" + (m.label || m.name) + " -- " + describe(m);
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (Date.now() - lastHDrag < 400) return;      // the end of a drag
+    rowcurSet(key, m.name);
+    FLIP = { key, from: side };
+    render(LAST);
+  };
+  hdragFor(b);
+  return b;
+}
+
+// Sideways, a session moves along its row: the order of a folder's sessions,
+// saved like the order of the rows. Either the card -- by its grip, or a
+// finger held on it -- or one of the pills beside it. A mouse drags a pill
+// at once; a finger holds it first, as it holds a card, so a quick touch is
+// still a tap that flips to it.
+let lastHDrag = 0;
+
+// Drag el (a card or a pill) along its row from a pointer already down at
+// sx, sy. On the window, not on el: a pointer that leaves el stops
+// reporting to it.
+function startHDrag(el, sx, sy, id) {
+  const row = el.parentNode;
+  const kids = [...row.children].filter((k) => k.dataset.name);
+  const rects = kids.map((k) => k.getBoundingClientRect());
+  el.classList.add("hdrag");
+  try { navigator.vibrate && navigator.vibrate(12); } catch (e) {}
+  const noScroll = (e) => e.preventDefault();
+  const move = (e) => {
+    if (e.pointerId !== id) return;
+    e.preventDefault();
+    el.style.transform = "translateX(" + (e.clientX - sx) + "px)";
+  };
+  const done = async (e) => {
+    if (e.pointerId !== id) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", done);
+    window.removeEventListener("pointercancel", done);
+    window.removeEventListener("touchmove", noScroll);
+    lastHDrag = Date.now();
+    el.classList.remove("hdrag");
+    el.style.transform = "";
+    if (e.type === "pointercancel") return;
+    const r = rects[kids.indexOf(el)];
+    const centre = r.left + r.width / 2 + (e.clientX - sx);
+    // Before the first sibling whose middle is past where it was let go.
+    const after = kids.find((k, i) => k !== el && rects[i].left + rects[i].width / 2 > centre);
+    const before = [...row.children].indexOf(el);
+    if (after) row.insertBefore(el, after); else row.appendChild(el);
+    if ([...row.children].indexOf(el) === before) return;
+    row.dataset.names = JSON.stringify(
+      [...row.children].filter((k) => k.dataset.name).map((k) => k.dataset.name));
+    await saveOrder();
+  };
+  window.addEventListener("pointermove", move, { passive: false });
+  window.addEventListener("pointerup", done);
+  window.addEventListener("pointercancel", done);
+  window.addEventListener("touchmove", noScroll, { passive: false });
+}
+
+function hdragFor(b) {
+  b.addEventListener("pointerdown", (e) => {
+    if (e.button) return;
+    const sx = e.clientX, sy = e.clientY, id = e.pointerId, mouse = e.pointerType === "mouse";
+    let timer = null;
+    const stop = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", watch);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+    };
+    const go = () => { stop(); startHDrag(b, sx, sy, id); };
+    const watch = (ev) => {
+      if (ev.pointerId !== id) return;
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (mouse && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) go();
+      else if (!mouse && Math.hypot(dx, dy) > HOLD_SLOP) stop();     // a scroll
+    };
+    if (!mouse) timer = setTimeout(go, HOLD_MS);
+    window.addEventListener("pointermove", watch, { passive: false });
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+  });
+}
+
+// The card, picked up by its grip or a held finger: the first movement
+// decides. Sideways, in a row with others, it slides along the row past
+// them; up or down, the whole row moves, as it always has.
+function axisDrag(row, card, sx, sy, id) {
+  const multi = row.classList.contains("multi");
+  if (!multi) { beginDrag(row, { clientY: sy, pointerId: id }); return; }
+  const noScroll = (e) => e.preventDefault();
+  const stop = () => {
+    window.removeEventListener("pointermove", watch);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+    window.removeEventListener("touchmove", noScroll);
+  };
+  const watch = (ev) => {
+    if (ev.pointerId !== id) return;
+    ev.preventDefault();
+    const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    if (Math.hypot(dx, dy) < 6) return;
+    stop();
+    if (Math.abs(dx) > Math.abs(dy)) startHDrag(card, sx, sy, id);
+    else { beginDrag(row, { clientY: sy, pointerId: id }); moveDrag(ev); }
+  };
+  window.addEventListener("pointermove", watch, { passive: false });
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
+  window.addEventListener("touchmove", noScroll, { passive: false });
+}
+
+// The whole arrangement, row by row and in each row its sessions in order:
+// the server keeps one order for every card and refuses one that leaves any out.
+async function saveOrder() {
+  const list = document.getElementById("list");
+  const names = [...list.children].flatMap((r) =>
+    r.dataset.names ? JSON.parse(r.dataset.names) : [r.dataset.name]);
+  try {
+    const res = await fetch("api/reorder", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ names }) });
+    const j = await res.json();
+    document.getElementById("msg").textContent = j.result || j.error;
+    if (j.error) refresh();
+  } catch (err) {
+    document.getElementById("msg").textContent = "reorder failed: " + err;
+    refresh();
+  }
+}
+
+function swipeFor(card, members, at, key) {
+  if (members.length < 2) return;
+  let x0 = 0, y0 = 0, t0 = 0;
+  card.addEventListener("touchstart", (e) => {
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now();
+  }, { passive: true });
+  card.addEventListener("touchend", (e) => {
+    const t = e.changedTouches[0];
+    const dx = t.clientX - x0, dy = t.clientY - y0;
+    if (Math.abs(dx) < 50 || Math.abs(dx) < 2 * Math.abs(dy) || Date.now() - t0 > 800) return;
+    if (Date.now() - lastHDrag < 400) return;      // it was carried, not swiped
+    // A swipe left brings the next one in from the right, as a page turns.
+    const next = members[at + (dx < 0 ? 1 : -1)];
+    if (!next) return;
+    lastSwipe = Date.now();
+    rowcurSet(key, next.name);
+    FLIP = { key, from: dx < 0 ? "r" : "l" };
+    render(LAST);
+  });
+}
+
+function cardFor(s, row) {
+    // Two colours and a dead one. The old scheme spent four on distinctions
+    // the caption already makes in words; these two say the thing the
+    // caption cannot say at a glance across fifteen cards -- green is
+    // working, blue is waiting for you. For Claude that is its own status
+    // record; for codex it is whether the transcript has stopped growing.
+    const down = s.kind === "codex" ? s.state !== "running" : s.state === "dead";
+    // Three live states, and the server already knows all three -- this costs
+    // nothing beyond reading a field that was in the payload anyway.
+    //   green  working
+    //   pine   in a turn, but only looking in on something now and then: a
+    //          job it started and is waiting on. Between green and blue,
+    //          and never blue -- it has not finished and wants nothing
+    //   blue   idle: finished, waiting for the next instruction
+    //   purple stopped ON something: a prompt, a permission, a trust dialog
+    const asking = !down && s.cc === "waiting";
+    const idle = !down && s.cc === "idle";
+    const card = document.createElement("div");
+    //   slate  running, and what it is doing is not known: a harness roost
+    //          cannot read the state of yet. Not green -- that would be a claim
+    card.className = "sess " + (down ? "gray"
+                                : asking ? "purple" : idle ? "blue" : s.cc === "watching" ? "pine"
+                                : s.cc === "unknown" ? "slate" : "green");
+    card.setAttribute("role", "button");
+    card.tabIndex = 0;
+
+    const top = document.createElement("div");
+    top.className = "top";
+    top.appendChild(gripFor(row));
+    const nm = document.createElement("div");
+    nm.className = "name";
+    // The roost name, with its @: this is what one agent calls another, so it
+    // should be the thing you read off the card, not a decoration.
+    nm.textContent = "@" + (s.label || s.name);
+    top.appendChild(nm);
+    const k = document.createElement("span");
+    k.className = "kind";
+    // Which agent program it is: a terminal card says its own (codex, Grok
+    // Build, ...), every other card is Claude Code.
+    k.textContent = s.kind === "codex" ? (s.hlabel || "codex") : "Claude Code";
+    top.appendChild(k);
+    // How long this session waited on you in the last day: on its own card,
+    // where it can be acted on, not as one total for all of them.
+    const wpage = (s.href || "").split("name=")[1] || "";
+    const wsecs = ((typeof WAITED_BY === "object" && WAITED_BY) || {})[wpage] || 0;
+    if (wsecs >= 60) {
+      const w = document.createElement("span");
+      w.className = "waited";
+      w.textContent = "waited " + durText(wsecs);
+      w.title = "time this session spent waiting on you, last 24 hours";
+      top.appendChild(w);
+    }
+    // Mail state, in the same hand as the conversation view: ↪ waiting to be
+    // forwarded, ↩ an answer owed to whoever forwarded work here.
+    for (const [cls, text, title] of [
+          ["fw", s.fw ? "↪" + (s.fw > 1 ? s.fw : "") : "",
+           s.fw + " waiting to be forwarded"],
+          ["owes", s.owes ? "↩" : "", "owes an answer to @" + s.owes]]) {
+      if (!text) continue;
+      const b = document.createElement("span");
+      b.className = "mail " + cls;
+      b.textContent = text;
+      b.title = title;
+      top.appendChild(b);
+    }
+    top.appendChild(starFor(s));
+    card.appendChild(top);
+
+    const cap = document.createElement("small");
+    cap.textContent = describe(s) + (s.note ? " · ⚠ " + s.note : "");
+    card.appendChild(cap);
+
+    if (s.snip) {
+      const sn = document.createElement("small");
+      sn.className = "snip";
+      sn.textContent = s.snip;   // textContent: pane text can't inject HTML
+      card.appendChild(sn);
+    }
+
+    // Tapping a card opens its terminal — for both kinds now. The history is
+    // a tab in there, so it needs no button of its own out here.
+    // A card opens its session in a window of its own: the dashboard is the
+    // place you come back to, and losing it to every glance at a terminal is
+    // what made it feel like a dead end.
+    const go = () => {
+      if (!s.href) return;
+      // Not "noopener": window.open returns null when that is passed, by
+      // specification and not because anything failed — so the "it was
+      // blocked" fallback fired every time and opened the session twice, once
+      // in a new window and once in this one. The target is this same origin,
+      // so an opener reference is not a hazard here.
+      const w = window.open(s.href, "_blank");
+      if (!w) window.location = s.href;      // actually blocked: go there
+    };
+    // A tap shows what can be done with it, on top of the card, rather than
+    // opening it: opening was one action of five, and the only one a tap
+    // could reach. A second tap, or a tap anywhere else, puts them away.
+    card.dataset.name = s.name;
+    card.onclick = (e) => {
+      // Letting go of a card you just dragged is a pointerup, and a click
+      // follows it; so does the end of a swipe. Neither meant a tap.
+      if (Date.now() - lastDragEnd < 400 || Date.now() - lastSwipe < 400
+          || Date.now() - lastHDrag < 400) return;
+      if (e.target.closest(".acts, .star")) return;
+      const had = card.querySelector(".acts");
+      document.querySelectorAll("#list .acts").forEach((b) => b.remove());
+      OPEN_ACT = had ? null : s.name;
+      if (!had) card.prepend(actsFor(s, card, go));
+    };
+    card.onkeydown = (e) => {
+      if (e.key == "Enter" || e.key == " ") { e.preventDefault(); go(); }
+    };
+    if (OPEN_ACT === s.name) card.prepend(actsFor(s, card, go));
+    armHold(row, card);
+    return card;
+}
+
+// What a card can do: open it, start it (a second press when nothing moved
+// arms a restart), stop it, fork another session into its folder, end it.
+// Stop and End ask first, as Stop always has.
+function actsFor(s, card, go) {
+  const a = document.createElement("div");
+  a.className = "acts";
+  a.onclick = (e) => e.stopPropagation();
+  const open = document.createElement("button");
+  open.type = "button"; open.className = "open"; open.textContent = "open";
+  open.disabled = !s.href;
+  open.onclick = (e) => { e.stopPropagation(); go(); };
+  a.append(open, startButton(s, card), stopButton(s), forkButton(s, a), renameButton(s, a), endButton(s));
+  return a;
+}
+
+// Another name for the card: asked in place of the buttons, as fork asks
+// its question. A fork is named by rule (a Claude Code session beside
+// zeta-cx came out zeta-cxcc), and this is how the name gets to be the one
+// meant. The server takes it only for a stopped session, and says so.
+function renameButton(s, bar) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "rename"; b.textContent = "rename";
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const keep = [...bar.children];
+    bar.textContent = "";
+    bar.classList.add("arm");
+    const restore = () => { bar.classList.remove("arm"); bar.textContent = ""; bar.append(...keep); };
+    const inp = document.createElement("input");
+    inp.type = "text"; inp.className = "newname"; inp.value = s.name.replace(/^term:/, "");
+    inp.autocapitalize = "off"; inp.autocomplete = "off"; inp.spellcheck = false;
+    inp.maxLength = 40;
+    inp.setAttribute("aria-label", "new name for " + (s.label || s.name));
+    inp.onclick = (ev) => ev.stopPropagation();
+    const go = document.createElement("button");
+    go.type = "button"; go.className = "agent"; go.textContent = "rename";
+    // Why not, beside the box: said only in the line at the top of the
+    // page, a refusal read as a button that did nothing.
+    const why = document.createElement("span");
+    why.className = "q why";
+    // A running session is renamed by stopping it, and that is asked for:
+    // the refusal turns the button into the question, and a second tap is
+    // the answer -- stop, rename, and for a Claude card start again.
+    let stopToo = false;
+    const word = () => (stopToo ? "stop & rename" : "rename");
+    const run = async (ev) => {
+      ev.stopPropagation();
+      const msg = document.getElementById("msg"), label = s.label || s.name;
+      const to = inp.value.trim();
+      if (!to || to === s.name.replace(/^term:/, "")) { restore(); return; }
+      if (go.classList.contains("busy")) return;       // Enter again while it is on its way
+      const j = await pressed(go, stopToo ? "stopping, renaming\u2026" : "renaming\u2026", [back, inp], why,
+        postJson("api/rename?name=" + encodeURIComponent(s.name) + "&to=" + encodeURIComponent(to) + (stopToo ? "&stop=1" : "")));
+      msg.textContent = label + ": " + (j.error || j.result);
+      if (j.error) {
+        if (!stopToo && j.error.includes("stop it first")) {
+          stopToo = true;
+          go.classList.add("arm");
+          why.textContent = "it is running \u2014 press Enter or tap again to stop it, rename it"
+            + (s.kind === "codex" ? "" : " and start it again");
+        } else why.textContent = j.error;
+        go.textContent = word();
+        inp.focus();
+        return;                                  // the name stays, to fix
+      }
+      if (j.name && s.dir) rowcurSet(s.dir, j.name);
+      OPEN_ACT = null;
+      bar.classList.remove("arm");
+      refresh();
+    };
+    go.onclick = run;
+    inp.onkeydown = (ev) => {
+      if (ev.key === "Enter") run(ev);
+      else if (ev.key === "Escape") { ev.stopPropagation(); restore(); }
+    };
+    const back = document.createElement("button");
+    back.type = "button"; back.textContent = "‹"; back.title = "back";
+    back.onclick = (ev) => { ev.stopPropagation(); restore(); };
+    bar.append(back, inp, go, why);
+    inp.focus(); inp.select();
+  };
+  return b;
+}
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#list .sess")) return;
+  document.querySelectorAll("#list .acts").forEach((b) => b.remove());
+  OPEN_ACT = null;
+});
+
+function endButton(s) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "end"; b.textContent = "end";
+  let armed = false, disarm = null;
+  const reset = () => { armed = false; b.classList.remove("arm"); b.textContent = "end"; };
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!armed) {
+      armed = true; b.classList.add("arm"); b.textContent = "end?";
+      clearTimeout(disarm); disarm = setTimeout(reset, 5000);
+      return;
+    }
+    clearTimeout(disarm); reset();
+    const msg = document.getElementById("msg"), label = s.label || s.name;
+    msg.textContent = label + ": ending…";
+    const j = await pressed(b, "ending\u2026", actPeers(b), actNote(b), postJson("api/end?name=" + encodeURIComponent(s.name)));
+    msg.textContent = label + ": " + (j.result || j.error);
+    if (j.error) { actSaid(b, "not ended: " + j.error, true); setTimeout(refresh, 10000); return; }
+    OPEN_ACT = null;
+    refresh();
+  };
+  return b;
+}
+
+// A button that asks the server for something (docs/async.md, rules 1 to
+// 5): pressed, it says what it is doing and pulses, and it and whatever
+// beside it would start the same thing are held; past three seconds the
+// wait is counted beside it, past fifteen it says roost is not answering,
+// and at sixty it gives up and says so. The answer -- or {error} -- is
+// returned with the controls given back.
+async function pressed(btn, doing, peers, note, ask) {
+  const was = btn.textContent, all = [btn, ...peers], held = all.map((x) => x.disabled);
+  // Its bar is not redrawn from under it by the timed refresh meanwhile.
+  const bar = btn.closest(".acts"), armed = !!bar && bar.classList.contains("arm");
+  if (bar) bar.classList.add("arm");
+  btn.textContent = doing;
+  btn.classList.add("busy");
+  all.forEach((x) => { x.disabled = true; });
+  note.classList.remove("bad");
+  const t0 = Date.now();
+  const tick = setInterval(() => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    note.textContent = s >= 15 ? "roost is not answering \u2014 still trying, " + s + " s"
+                     : s >= 3 ? "still working\u2026 " + s + " s" : "";
+  }, 500);
+  const ctl = new AbortController();
+  const give = setTimeout(() => ctl.abort(), 60000);
+  let out;
+  try { out = await ask(ctl.signal); }
+  catch (e) { out = { error: ctl.signal.aborted ? "roost did not answer in 60 s \u2014 given up" : String(e) }; }
+  clearInterval(tick); clearTimeout(give);
+  btn.classList.remove("busy");
+  btn.textContent = was;
+  all.forEach((x, i) => { x.disabled = held[i]; });        // as each was: one that was off stays off
+  if (bar && !armed) bar.classList.remove("arm");
+  note.textContent = "";
+  return out || { error: "no answer" };
+}
+// For a button among a card's actions: the others in its bar, and a place
+// beside them for what is said of the wait and of what came of it.
+const actPeers = (btn) => [...((btn.closest(".acts") || btn.parentElement || document).querySelectorAll("button"))].filter((x) => x !== btn);
+function actNote(btn) {
+  const bar = btn.closest(".acts");
+  let n = bar && bar.querySelector(":scope > .still");
+  if (bar && !n) { n = document.createElement("span"); n.className = "still"; bar.appendChild(n); }
+  return n || document.createElement("span");
+}
+// What came of it, beside the control: ten seconds, or until the bar is drawn again.
+function actSaid(btn, text, bad) {
+  const n = actNote(btn);
+  n.textContent = text;
+  n.classList.toggle("bad", !!bad);
+  // A failure keeps its bar from being drawn again while it is said: the
+  // timed refresh otherwise took the words away within seconds of their
+  // appearing, on a slow link before they could be read at all.
+  const bar = btn.closest(".acts"), hold = !!bad && !!bar && !bar.classList.contains("arm");
+  if (hold) bar.classList.add("arm");
+  setTimeout(() => {
+    if (n.textContent === text) n.textContent = "";
+    if (hold) bar.classList.remove("arm");
+  }, 10000);
+}
+const postJson = (url) => async (signal) => (await fetch(url, { method: "POST", signal })).json();
+
+// Another session in the same folder, which joins this row: Claude Code or
+// codex, asked in place of the buttons. Marked busy while it asks, so the
+// timed refresh does not redraw the question away.
+function forkButton(s, bar) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "fork"; b.textContent = "fork";
+  b.onclick = (e) => {
+    e.stopPropagation();
+    const keep = [...bar.children];
+    bar.textContent = "";
+    bar.classList.add("arm");
+    const say = document.createElement("span");
+    say.className = "q"; say.textContent = "fork as";
+    const mk = (agent, text) => {
+      const c = document.createElement("button");
+      c.type = "button"; c.className = "agent"; c.dataset.agent = agent; c.textContent = text;
+      c.onclick = async (ev) => {
+        ev.stopPropagation();
+        const msg = document.getElementById("msg"), label = s.label || s.name;
+        // docs/async.md, rules 1 to 5. It said "…" and sat there with the
+        // other agent's button live, so that was pressed too, and two forks
+        // appeared later.
+        const j = await pressed(c, "forking\u2026", [...bar.querySelectorAll("button")].filter((x) => x !== c), note,
+          async (signal) => (await fetch("api/fork?name=" + encodeURIComponent(s.name) + "&agent=" + agent,
+                                         { method: "POST", signal })).json());
+        const said = j.error ? "not forked: " + j.error : "forked as @" + j.name.replace(/^term:/, "") + ", " + j.result;
+        msg.textContent = label + ": " + said;
+        note.textContent = said;
+        note.classList.toggle("bad", !!j.error);
+        // A failure gives the buttons back, with why beside them.
+        if (j.error) { setTimeout(() => { if (note.textContent === said) note.textContent = ""; }, 10000); return; }
+        // The row shows the new one, which is what was just asked for.
+        if (j.name && s.dir) rowcurSet(s.dir, j.name);
+        bar.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+        setTimeout(() => { OPEN_ACT = null; bar.classList.remove("arm"); refresh(); }, 1500);
+        // Once more, for the state of a session only just started -- and
+        // soon: a redraw four seconds on fell under a finger already
+        // sweeping the row, and the sweep was lost.
+        setTimeout(refresh, 2600);
+      };
+      return c;
+    };
+    const back = document.createElement("button");
+    back.type = "button"; back.textContent = "‹"; back.title = "back";
+    back.onclick = (ev) => { ev.stopPropagation(); bar.classList.remove("arm"); bar.textContent = ""; bar.append(...keep); };
+    const note = document.createElement("span");
+    note.className = "still";
+    bar.append(back, say, ...HARNESSES.map((h) => mk(h.name, h.label)), note);
+  };
+  return b;
+}
+
+// Start, among a card's actions: bring the session up, or send /rc to one
+// already running.
+//
+// Pressing it again while nothing has changed is how you say "it is not
+// answering" — so the second press arms a restart and says so, and the third
+// carries it out. The confirmation is the arming: a restart takes a session
+// off the air, and it should not be one tap away from a button you press
+// when things are slow.
+function startButton(s, card) {
+  const b = document.createElement("button");
+  b.className = "start";
+  b.type = "button";
+  b.textContent = "start";
+  let armed = false, lastState = "", disarm = null;
+  const reset = () => {
+    armed = false; b.classList.remove("arm"); b.textContent = "start";
+  };
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    const msg = document.getElementById("msg");
+    const label = s.label || s.name;
+    if (armed) {
+      clearTimeout(disarm); reset();
+      card.classList.add("busy");
+      msg.textContent = label + ": restarting…";
+      const j = await pressed(b, "restarting\u2026", actPeers(b), actNote(b), postJson("api/restart?name=" + encodeURIComponent(s.name)));
+      msg.textContent = label + ": " + (j.result || j.error);
+      actSaid(b, j.error ? "not restarted: " + j.error : j.result, !!j.error);
+      setTimeout(refresh, j.error ? 10000 : 2500);
+      return;
+    }
+    const before = s.state + "/" + s.cc + "/" + s.rc;
+    msg.textContent = label + ": starting…";
+    const j = await pressed(b, "starting\u2026", actPeers(b), actNote(b), postJson("api/press?name=" + encodeURIComponent(s.name)));
+    msg.textContent = label + ": " + (j.result || j.error);
+    actSaid(b, j.error ? "not started: " + j.error : j.result, !!j.error);
+    // Nothing moved since the last press: offer the bigger hammer.
+    if (lastState && lastState === before) {
+      armed = true;
+      b.classList.add("arm");
+      b.textContent = "restart?";
+      clearTimeout(disarm);
+      disarm = setTimeout(reset, 6000);
+    }
+    lastState = before;
+    setTimeout(refresh, 1500);
+  };
+  return b;
+}
+
+// Stop, among a card's actions. Two taps, like a restart: the first says "stop?", the
+// second within five seconds does it. The session goes down; its definition
+// stays, and Start brings it back on the same conversation. Nothing is typed
+// into it, so a question on screen is not answered by stopping.
+// How long sessions sat waiting on you, over the last day. The server
+// measures it (wait_tick); this only shows it, and on a tap, by session.
+function durText(s) {
+  s = Math.round(s);
+  if (s < 60) return s + "s";
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? h + "h " + m + "m" : m + "m";
+}
+// var, not let: the cards are drawn before this line runs on the first pass.
+var WAITED_BY = {};
+async function refreshWaited() {
+  try {
+    const j = await (await fetch("api/waited?hours=24", { cache: "no-store" })).json();
+    WAITED_BY = j.by || {};
+  } catch (e) {}
+}
+refreshWaited();
+setInterval(refreshWaited, 60000);
+
+function stopButton(s) {
+  const b = document.createElement("button");
+  b.className = "stop";
+  b.type = "button";
+  b.textContent = "stop";
+  const down = s.kind === "codex" ? s.state !== "running" : s.state === "dead";
+  if (down) { b.disabled = true; b.title = "not running"; }
+  let armed = false, disarm = null;
+  const reset = () => { armed = false; b.classList.remove("arm"); b.textContent = "stop"; };
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    if (b.disabled) return;
+    if (!armed) {
+      armed = true;
+      b.classList.add("arm");
+      b.textContent = "stop?";
+      clearTimeout(disarm);
+      disarm = setTimeout(reset, 5000);
+      return;
+    }
+    clearTimeout(disarm); reset();
+    const msg = document.getElementById("msg");
+    const label = s.label || s.name;
+    msg.textContent = label + ": stopping…";
+    const j = await pressed(b, "stopping\u2026", actPeers(b), actNote(b), postJson("api/stop?name=" + encodeURIComponent(s.name)));
+    msg.textContent = label + ": " + (j.result || j.error);
+    actSaid(b, j.error ? "not stopped: " + j.error : j.result, !!j.error);
+    setTimeout(refresh, j.error ? 10000 : 1200);
+  };
+  return b;
+}
+
+async function refresh(quiet) {
+  try {
+    const r = await fetch("api/status");
+    render(await r.json());
+    healthPeek().catch(() => {});      // at most once a minute: the cog's tint
+  } catch (e) {
+    // A timed refresh that misses -- a phone between networks -- says
+    // nothing; the next one will do.
+    if (!quiet) document.getElementById("msg").textContent = "status fetch failed: " + e;
+  }
+}
+
+// ------------------------------------------------------------ management
+// Behind the cog: for each agent, the version installed and the sessions
+// still running an older one -- an update changes the program on disk and
+// nothing that is running -- with a restart for those, or for all. The
+// server restarts only idle sessions, each on the conversation it is in,
+// and says of every one what it did or why not. Restarts ask first, as
+// stop and end do; while they run the panel follows along.
+const mg = document.getElementById("manage"), cog = document.getElementById("cog");
+const AGENT_NAMES = { claude: "Claude Code", codex: "codex" };
+let mgTimer = 0;
+function mgEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+// The panel is drawn the moment the cog is pressed, with what is known --
+// this device's switch, the harnesses the page already has, the versions
+// from the last time -- and each part the server has to be asked for says
+// "loading…" until it comes (docs/async.md, rules 6 to 8). It was one word,
+// "checking…", until every answer was in, and with the server slow that
+// was all the cog ever showed. Each is asked for on its own, so a slow one
+// holds up nothing else; one that fails says so and is asked again.
+let mgLast = null, mgTry = 0, mgAsk = 0;
+async function mgLoad(fresh) {
+  clearTimeout(mgTimer);
+  if (mg.hidden) return;
+  // An answer to an earlier asking is not drawn over a later one's: the cog
+  // closed and opened again asks again, and the first may answer last.
+  const mine = ++mgAsk;
+  if (!mg.querySelector(".ag")) mgDraw(mgLast || { pending: true });
+  healthPeek(true);
+  harnessLoad().then((all) => {
+    if (!all) return;
+    mgHarness = all;
+    if (!mg.hidden) mgDraw(mgLast || { pending: true, failed: mgTry > 0 });
+  });
+  let j;
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), 20000);
+  try {
+    j = await (await fetch("api/manage" + (fresh ? "?fresh=1" : ""), { cache: "no-store", signal: stop.signal })).json();
+    if (!j || j.error) throw new Error((j && j.error) || "no answer");
+  } catch (e) {
+    clearTimeout(t);
+    if (mg.hidden || mine !== mgAsk) return;
+    mgDraw(mgLast ? Object.assign({}, mgLast, { failed: true }) : { pending: true, failed: true });
+    mgTimer = setTimeout(mgLoad, [2000, 5000][mgTry++] || 15000);
+    return;
+  }
+  clearTimeout(t);
+  if (mine !== mgAsk) return;
+  mgTry = 0;
+  mgLast = j;
+  if (mg.hidden) return;
+  mgDraw(j);
+  if (j.job && j.job.running) mgTimer = setTimeout(mgLoad, 2000);
+}
+function mgButton(agent, scope, text, off) {
+  const b = mgEl("button", "", text);
+  b.type = "button"; b.disabled = !!off; b.dataset.scope = scope;
+  let armed = false, t = 0;
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    if (!armed) {
+      armed = true; b.classList.add("arm"); b.textContent = text + "?";
+      clearTimeout(t);
+      t = setTimeout(() => { armed = false; b.classList.remove("arm"); b.textContent = text; }, 6000);
+      return;
+    }
+    clearTimeout(t);
+    b.disabled = true; b.textContent = "starting…";
+    try {
+      const j = await (await fetch("api/manage/restart?agent=" + agent + "&scope=" + scope,
+                                   { method: "POST" })).json();
+      if (j.error) document.getElementById("msg").textContent = j.error;
+    } catch (err) { document.getElementById("msg").textContent = String(err); }
+    mgLoad();
+  };
+  return b;
+}
+// How the server itself is doing (docs/health.md): one line, the worst of
+// its checks, and the cog tinted when one is red -- so a server that is
+// slow or keeps dying is seen here, not first by a page that hangs. Asked
+// when the cog is opened and at most once a minute with the dashboard's own
+// refresh; never on a timer of its own.
+let healthAt = 0, healthLast = null;
+let mgHarness = null;            // what api/harnesses last said, for the cog's switches
+async function healthPeek(now) {
+  if (!now && Date.now() - healthAt < 60000) return;
+  healthAt = Date.now();
+  try { healthLast = await (await fetch("api/health", { cache: "no-store" })).json(); }
+  catch (e) { return; }
+  cog.classList.toggle("bad", healthLast.state === "red");
+  cog.classList.toggle("warn", healthLast.state === "amber");
+  if (!mg.hidden) healthDraw();
+}
+function healthDraw() {
+  const h = healthLast;
+  let box = document.getElementById("mghealth");
+  if (!h || !h.checks) { if (box) box.remove(); return; }
+  // After the switches, which are what the cog is opened for: the
+  // measurements are a long list, and were the first thing in it.
+  if (!box) {
+    box = mgEl("div", "ag"); box.id = "mghealth"; box.dataset.agent = "health";
+    const foot = mg.querySelector(":scope > .foot");
+    if (foot) mg.insertBefore(box, foot); else mg.append(box);
+  }
+  box.textContent = "";
+  box.append(mgEl("h2", "", "Health"));
+  const say = (c) => c.what + ": " + c.value + (c.unit ? " " + c.unit : "");
+  const line = mgEl("div", "ver hstate " + h.state,
+    !h.minutes ? "no measurements yet \u2014 the first is a minute after a start"
+      : h.state === "ok" ? "all within limits" : say(h.worst));
+  box.append(line);
+  const rows = mgEl("div", "rows");
+  for (const c of h.checks) {
+    const d = mgEl("div", "h-" + c.state);
+    d.append(mgEl("i", "", c.what), mgEl("span", "", c.value + (c.unit ? " " + c.unit : "")));
+    rows.append(d);
+  }
+  const l = h.last || {};
+  const extra = [];
+  if (l.conv_mb != null) extra.push("conversations in memory: " + l.conv_n + ", from " + l.conv_mb + " MB");
+  if (l.tx_mb != null) extra.push("transcripts on disk: " + l.tx_n + ", " + (l.tx_mb / 1000).toFixed(1) + " GB");
+  if (l.load != null) extra.push("machine load " + l.load + (l.avail_mb != null ? ", " + Math.round(l.avail_mb / 1000) + " GB free" : ""));
+  box.append(rows);
+  if (extra.length) box.append(mgEl("div", "names", extra.join(" \u00b7 ")));
+  if (h.routes && h.routes.length)
+    box.append(mgEl("div", "names", "most time, last 10 min: " + h.routes.slice(0, 4).map((r) =>
+      r[0] + " " + r[1] + "\u00d7 " + (r[2] / 1000).toFixed(1) + " s (worst " + (r[3] / 1000).toFixed(1)
+      + (r[4] != null ? ", working " + (r[4] / 1000).toFixed(1) : "") + ")").join(" \u00b7 ")));
+  if (h.sessions && h.sessions.length)
+    box.append(mgEl("div", "names", "largest sessions: " + h.sessions.slice(0, 5).map((s) =>
+      "@" + s.name + " " + s.tx_mb + " MB transcript, " + s.rss_mb + " MB agent").join(" \u00b7 ")));
+}
+function mgDraw(j) {
+  mg.textContent = "";
+  const busy = !!(j.job && j.job.running);
+  for (const agent of ["claude", "codex"]) {
+    const a = j[agent] || { sessions: [] };
+    const run = a.sessions.filter((s) => s.running), behind = run.filter((s) => s.behind);
+    const box = mgEl("div", "ag");
+    box.dataset.agent = agent;
+    box.append(mgEl("h2", "", AGENT_NAMES[agent]));
+    if (j.pending) {
+      box.append(mgEl("div", "ver wait", j.failed ? "could not load \u2014 retrying" : "loading\u2026"));
+      mg.append(box);
+      continue;
+    }
+    const ver = mgEl("div", "ver");
+    ver.append("installed ", mgEl("b", "", a.installed || "not found"),
+               " · " + run.length + " running, " + behind.length + " on an older version");
+    box.append(ver);
+    if (j.failed) box.append(mgEl("div", "names wait", "could not ask again \u2014 retrying; this is from the last time"));
+    if (behind.length) {
+      box.append(mgEl("div", "names", "older: " + behind.map((s) =>
+        "@" + s.label + (s.version ? " (" + s.version + ")" : "")).join(", ")));
+    }
+    const btns = mgEl("div", "btns");
+    btns.append(mgButton(agent, "behind", "restart the " + behind.length + " on an older version", !behind.length || busy),
+                mgButton(agent, "all", "restart all " + run.length, !run.length || busy));
+    box.append(btns);
+    if (j.job && j.job.agent === agent && (j.job.rows.length || busy)) {
+      const rows = mgEl("div", "rows");
+      for (const r of j.job.rows) {
+        const d = mgEl("div", /^restarted/.test(r.result) ? "did" : "");
+        d.append(mgEl("i", "", "@" + r.name), mgEl("span", "", r.result));
+        rows.append(d);
+      }
+      if (busy) rows.append(mgEl("div", "", "restarting…"));
+      box.append(rows);
+    }
+    mg.append(box);
+  }
+  // The agent programs a new session may be started with (docs/harnesses.md).
+  // Claude Code and codex are always offered; the others are switched on
+  // here, and are offered once they are and their program is installed. A
+  // session there already is keeps working either way.
+  if (mgHarness) {
+    const hb = mgEl("div", "ag");
+    hb.dataset.agent = "harnesses";
+    hb.append(mgEl("h2", "", "Harnesses"));
+    for (const h of mgHarness) {
+      const lab = mgEl("label", "opt"), cb = mgEl("input");
+      cb.type = "checkbox"; cb.dataset.harness = h.name; cb.checked = !!h.on; cb.disabled = !!h.fixed;
+      cb.onchange = async () => {
+        cb.disabled = true;
+        try {
+          const r = await (await fetch("api/harnesses?name=" + encodeURIComponent(h.name) + "&on=" + (cb.checked ? 1 : 0),
+                                       { method: "POST" })).json();
+          if (r.error) document.getElementById("msg").textContent = r.error;
+        } catch (err) { document.getElementById("msg").textContent = String(err); }
+        mgLoad();
+      };
+      lab.append(cb, " " + h.label);
+      // Everything but the two roost was written for is newer here and
+      // less tried: said beside its name.
+      if (h.beta) lab.append(" ", mgEl("span", "beta", "beta"));
+      if (!h.fixed && !h.installed) lab.append(" \u2014 not installed here");
+      hb.append(lab);
+      const notes = [];
+      if (h.level < 2) notes.push("terminal and messages only for now: no web view of its conversation, and its card does not say what it is doing");
+      if (h.billing) notes.push(h.billing);
+      // A variant is defined in the config file, not here: said, with the
+      // options it starts its harness with.
+      if (h.variant_of) notes.unshift("a variant of " + hLabel(h.variant_of) + ", started with: " + h.args + " \u2014 defined in config.json");
+      if ((!h.fixed || h.variant_of) && notes.length) hb.append(mgEl("div", "names", notes.join(" \u00b7 ")));
+    }
+    mg.append(hb);
+  } else {
+    const hb = mgEl("div", "ag");
+    hb.dataset.agent = "harnesses";
+    hb.append(mgEl("h2", "", "Harnesses"), mgEl("div", "ver wait", "loading\u2026"));
+    mg.append(hb);
+  }
+  // Not the server's but this browser's: what a session's page keeps ready
+  // of the sessions seen lately, for a swipe to one (see the session page,
+  // "recent sessions, kept ready"). Here because it costs this device its
+  // memory and its link, and this is where roost's switches are.
+  const dev = mgEl("div", "ag");
+  dev.dataset.agent = "device";
+  dev.append(mgEl("h2", "", "This device"));
+  const lab = mgEl("label", "opt"), pre = mgEl("input");
+  pre.type = "checkbox"; pre.id = "mgpre";
+  try { pre.checked = localStorage.getItem("roost.pre") !== "0"; } catch (e) {}
+  pre.onchange = () => {
+    try {
+      if (pre.checked) localStorage.removeItem("roost.pre");
+      else {
+        localStorage.setItem("roost.pre", "0");
+        // And what this tab was keeping; a session's page drops its own.
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith("roost.snap.")) sessionStorage.removeItem(k);
+        }
+      }
+    } catch (e) {}
+  };
+  lab.append(pre, " keep recent sessions ready for a swipe");
+  dev.append(lab, mgEl("div", "names", "the 5 sessions last seen, each for an hour, are loaded behind the one on "
+    + "screen and kept up, so a swipe to one shows it at once. Off, nothing is loaded ahead: a swipe opens an "
+    + "empty page that then fills in."));
+  mg.append(dev);
+  const foot = mgEl("div", "foot");
+  const again = mgEl("button", "", "check again");
+  again.type = "button"; again.id = "mgcheck";
+  again.onclick = (e) => { e.stopPropagation(); again.textContent = "checking…"; mgLoad(true); };
+  foot.append(again, mgEl("span", "", "only idle sessions are restarted, each on the conversation it is in"));
+  mg.append(foot);
+  // A restart that has just finished changed what the cards say.
+  healthDraw();
+  if (!busy && mg.dataset.busy === "1") refresh(true);
+  mg.dataset.busy = busy ? "1" : "";
+}
+cog.onclick = (e) => {
+  e.stopPropagation();
+  mg.hidden = !mg.hidden;
+  cog.classList.toggle("on", !mg.hidden);
+  cog.setAttribute("aria-expanded", String(!mg.hidden));
+  if (!mg.hidden) { mgDraw(mgLast || { pending: true }); mgLoad(); }
+};
+mg.addEventListener("click", (e) => e.stopPropagation());
+
+// ---------------------------------------------------------------- picker
+// Pick a folder, get a card. Everything on screen is built with textContent:
+// these are names off somebody's disk, and the page is the one place where a
+// folder called <img onerror> would matter.
+const picker = document.getElementById("picker");
+const plist = document.getElementById("plist");
+const pwhere = document.getElementById("pwhere");
+const pname = document.getElementById("pname");
+const pgo = document.getElementById("pgo");
+const pmsg = document.getElementById("pmsg");
+const pq = document.getElementById("pq");
+let pTree = null;                // every repository under the root
+let pOpen = new Set();           // the folders showing their contents
+let pSel = "";                   // the folder the footer acts on
+let pSelNode = null;
+let pRoot = "";
+let pAgent = "claude";           // which agent the button will start
+// The configured GitHub sources (repo_sources), and what they hold: null
+// until listed. Their repositories already on disk stay in the tree, where
+// they are; the GitHub tab offers the rest, to be cloned.
+const GH_SOURCES = [];
+let pRemote = null;
+let pRemoteBy = new Map();       // owner/name, lower-cased -> repository
+let pTab = "local";              // "local": the tree; "gh": GitHub
+const ptabs = document.getElementById("ptabs");
+const pnewrow = document.querySelector(".pnewrow");
+ptabs.hidden = !GH_SOURCES.length;
+
+function ptab(which) {
+  if (which === pTab) return;
+  pTab = which;
+  document.getElementById("ptlocal").classList.toggle("on", which === "local");
+  document.getElementById("ptgh").classList.toggle("on", which === "gh");
+  pnewrow.hidden = which === "gh";
+  if (which === "gh" && pNew) pnewmode(false);
+  pq.placeholder = which === "gh" ? "search " + GH_SOURCES.join(", ") + " on GitHub"
+                                  : "search repositories under the root";
+  pSel = ""; pSelNode = null; pname.value = "";
+  pact();
+  pdraw();
+  plist.scrollTop = 0;
+}
+document.getElementById("ptlocal").onclick = () => ptab("local");
+document.getElementById("ptgh").onclick = () => ptab("gh");
+
+function ptag(text, cls) {
+  const t = document.createElement("span");
+  t.className = "tag " + cls;
+  t.textContent = text;
+  return t;
+}
+
+function pdisk(nodes, into) {
+  for (const n of nodes) { if (n.gh) into.add(n.gh); pdisk(n.kids, into); }
+  return into;
+}
+
+// The GitHub tab: every listed repository not already on disk, newest push
+// first within each source. Returns how many were not on disk, for the
+// line above the list.
+function pgithub(into, term) {
+  const disk = pTree ? pdisk(pTree.nodes, new Set()) : new Set();
+  const all = ((pRemote && pRemote.repos) || []).filter((r) => !disk.has(r.full.toLowerCase()));
+  const hits = all.filter((r) => !term || r.full.toLowerCase().includes(term)
+                                 || r.desc.toLowerCase().includes(term));
+  for (const r of hits) {
+    const row = document.createElement("div");
+    const key = "gh:" + r.full;
+    row.className = "prow" + (key === pSel ? " sel" : "");
+    const n = document.createElement("span");
+    n.className = "nm";
+    n.textContent = r.full;
+    row.appendChild(n);
+    if (r.public) row.appendChild(ptag("public", "pub"));
+    if (r.archived) row.appendChild(ptag("archived", "arch"));
+    const d = document.createElement("span");
+    d.className = "desc";
+    d.textContent = r.desc;
+    row.appendChild(d);
+    row.onclick = () => psel({ path: key, name: r.name.replace(/[.]/g, "-"), remote: r });
+    into.appendChild(row);
+  }
+  return all.length;
+}
+
+function shortPath(path) {
+  if (!pRoot || path === pRoot) return path;
+  return path.startsWith(pRoot + "/") ? "." + path.slice(pRoot.length) : path;
+}
+
+// The tree the picker shows is the file view's tree with one job: a twisty
+// opens a folder, the name chooses it, and every branch leads to a
+// repository because the server left out the ones that do not.
+function ptree(nodes, depth, into, term) {
+  for (const n of nodes) {
+    const hit = !term || n.path.toLowerCase().includes(term);
+    const kids = document.createElement("div");
+    const shown = ptree(n.kids, depth + 1, kids, term);
+    if (!hit && !shown) continue;          // nothing here matches
+    const row = document.createElement("div");
+    row.className = "prow" + (n.path === pSel ? " sel" : "");
+    row.style.paddingLeft = (0.45 + depth * 0.85) + "rem";
+
+    const tw = document.createElement("span");
+    tw.className = "tw";
+    const open = term ? true : pOpen.has(n.path);
+    tw.textContent = n.kids.length ? (open ? "▾" : "▸") : "·";
+    tw.onclick = (e) => {
+      e.stopPropagation();
+      if (!n.kids.length) return;
+      if (pOpen.has(n.path)) pOpen.delete(n.path); else pOpen.add(n.path);
+      pdraw();
+    };
+    row.appendChild(tw);
+
+    const name = document.createElement("span");
+    name.className = "nm";
+    name.textContent = n.name;
+    row.appendChild(name);
+
+    if (n.repo) {
+      const t = document.createElement("span");
+      t.className = "tag" + (n.added ? " on" : "");
+      t.textContent = n.added ? "has a card" : "repo";
+      row.appendChild(t);
+      const r = n.gh && pRemoteBy.get(n.gh);
+      if (r && r.public) row.appendChild(ptag("public", "pub"));
+    }
+    row.onclick = () => { psel(n); };
+    into.appendChild(row);
+    if (open && n.kids.length) into.appendChild(kids);
+  }
+  return into.childElementCount > 0;
+}
+
+// New repository: the selected folder is the parent -- the root when none
+// is, and a folder need not be a repository to be one -- and the name field
+// names the repository rather than a card for something that exists.
+let pNew = false;
+const pnew = document.getElementById("pnew");
+const ptmpl = document.getElementById("ptmpl");
+const ptmpll = document.getElementById("ptmpll");
+function pnewmode(on) {
+  pNew = on;
+  // A repository on GitHub cannot be the parent of a new one.
+  if (on && pSelNode && pSelNode.remote) { pSel = ""; pSelNode = null; }
+  pdraw();
+  pnew.classList.toggle("on", on);
+  ptmpll.hidden = !on;
+  pname.placeholder = on ? "new repository name" : "card name";
+  pname.value = on ? "" : (pSelNode ? pSelNode.name : "");
+  pact();
+}
+pnew.onclick = () => pnewmode(!pNew);
+pname.oninput = () => { if (pNew) pact(); };
+
+function pact() {
+  const what = hLabel(pAgent);
+  if (pNew) {
+    const nm = pname.value.trim();
+    const where = pSelNode ? pSelNode.name : (pRoot.split("/").pop() || pRoot);
+    pgo.disabled = !nm;
+    pgo.textContent = nm ? "create " + nm + " in " + where + ", start " + what
+                         : "name the new repository";
+    return;
+  }
+  if (!pSelNode) {
+    pgo.disabled = true;
+    pgo.textContent = pTab === "gh" ? "choose one to clone" : "choose a repository";
+    return;
+  }
+  if (pSelNode.remote) {
+    pgo.disabled = false;
+    pgo.textContent = "clone " + pSelNode.remote.full + ", start " + what;
+    return;
+  }
+  // "has a card" is about a Claude session in that folder; a codex terminal
+  // beside it is an ordinary thing to want, so only Claude Code is refused.
+  const taken = pSelNode.added && pAgent === "claude";
+  pgo.disabled = taken;
+  pgo.textContent = taken ? "already has a Claude Code card"
+                          : "start " + what + " in " + pSelNode.name;
+}
+
+function psel(n) {
+  if (pNew && n.path === pSel) {            // tap again: back to the root
+    pSel = ""; pSelNode = null; pact(); pdraw(); return;
+  }
+  pSel = n.path;
+  pSelNode = n;
+  if (!pNew) pname.value = n.name;
+  pact();
+  pdraw();
+}
+
+function pagent(which) {
+  pAgent = which;
+  document.getElementById("pclaude").classList.toggle("on", which === "claude");
+  document.getElementById("pcodex").classList.toggle("on", which === "codex");
+  document.querySelectorAll("button.pmore").forEach((b) => b.classList.toggle("on", b.dataset.agent === which));
+  pact();
+}
+document.getElementById("pclaude").onclick = () => pagent("claude");
+document.getElementById("pcodex").onclick = () => pagent("codex");
+// The harnesses switched on besides, after the two: a button each.
+function pagentDraw() {
+  document.querySelectorAll("button.pmore").forEach((b) => b.remove());
+  let after = document.getElementById("pcodex");
+  for (const h of HARNESSES) {
+    if (h.name === "claude" || h.name === "codex") continue;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "pmore"; b.dataset.agent = h.name; b.textContent = h.label;
+    b.onclick = () => pagent(h.name);
+    after.after(b);
+    after = b;
+  }
+  if (!HARNESSES.some((h) => h.name === pAgent)) pagent("claude");
+}
+harnessLoad().then((all) => { if (all) mgHarness = all; });   // there for the cog before it is opened
+
+function pdraw() {
+  if (!pTree) return;
+  const term = pq.value.trim().toLowerCase();
+  plist.textContent = "";
+  const box = document.createElement("div");
+  const empty = (text) => {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.textContent = text;
+    plist.appendChild(e);
+  };
+  if (pTab === "gh") {
+    const left = pgithub(box, term);
+    plist.appendChild(box);
+    const busy = !pRemote || pRemote.loading;
+    if (!box.childElementCount)
+      empty(busy ? "listing GitHub…" : term ? "nothing matches"
+                 : pRemote.err ? "nothing listed" : "everything is cloned here already");
+    pwhere.textContent = "GitHub · " + GH_SOURCES.join(", ") + " · "
+      + (busy ? "listing…" : left + " not cloned here")
+      + (pRemote && pRemote.err ? " · " + pRemote.err : "");
+  } else {
+    const any = ptree(pTree.nodes, 0, box, term);
+    plist.appendChild(box);
+    if (!any) empty(term ? "nothing matches" : "no repositories under the root");
+    pwhere.textContent = shortPath(pTree.root) + " · "
+      + pTree.repos + " repositor" + (pTree.repos === 1 ? "y" : "ies")
+      + (pTree.cut ? " (as far as it looked)" : "");
+  }
+  const sel = plist.querySelector(".prow.sel");
+  if (sel && !pq.value) sel.scrollIntoView({ block: "nearest" });
+}
+
+async function pload() {
+  pmsg.textContent = "looking for repositories…";
+  try {
+    const r = await fetch("api/repos");
+    pTree = await r.json();
+    pRoot = pTree.root;
+    pOpen = new Set();
+    // Open enough to see something: the whole tree when it is small, the
+    // first level when it is not.
+    const count = (ns) => ns.reduce((n, x) => n + 1 + count(x.kids), 0);
+    const all = count(pTree.nodes) <= 40;
+    const open = (ns) => ns.forEach((x) => {
+      if (x.kids.length) { pOpen.add(x.path); if (all) open(x.kids); }
+    });
+    open(pTree.nodes);
+    pmsg.textContent = "";
+    pdraw();
+  } catch (e) { pmsg.textContent = "could not read the tree: " + e; }
+  premote();
+}
+
+// After the tree, never before it: the listing is several calls to GitHub
+// and the folders on disk should not wait for them.
+async function premote() {
+  if (!GH_SOURCES.length || (pRemote && pRemote.loading)) return;
+  pRemote = Object.assign({ repos: [], sources: [] }, pRemote || {}, { loading: true });
+  pdraw();
+  try {
+    const r = await fetch("api/remote");
+    const j = await r.json();
+    pRemote = { repos: j.repos || [], sources: j.sources || [], err: j.err || "" };
+  } catch (e) {
+    pRemote = { repos: [], sources: (pRemote && pRemote.sources) || [],
+                err: "could not list: " + e };
+  }
+  pRemoteBy = new Map(pRemote.repos.map((r) => [r.full.toLowerCase(), r]));
+  pdraw();
+}
+
+let pTimer = 0;
+pq.oninput = () => { clearTimeout(pTimer); pTimer = setTimeout(pdraw, 120); };
+
+pgo.onclick = async () => {
+  if (!pSelNode && !pNew) return;
+  pgo.disabled = true;
+  const remote = !pNew && pSelNode && pSelNode.remote;
+  pmsg.textContent = pNew ? "creating…"
+                   : remote ? "cloning " + remote.full + "…" : "starting…";
+  try {
+    const r = await fetch((remote ? "api/session?clone=" + encodeURIComponent(remote.full)
+                                  : "api/session?path="
+                                    + encodeURIComponent(pNew ? (pSel || pRoot) : pSel))
+                          + "&name=" + encodeURIComponent(pname.value.trim())
+                          + "&agent=" + pAgent
+                          + (pNew ? "&create=1&template=" + (ptmpl.checked ? 1 : 0) : ""),
+                          { method: "POST" });
+    const j = await r.json();
+    if (j.error) { pmsg.textContent = j.error; pgo.disabled = false; return; }
+    picker.hidden = true;
+    document.getElementById("msg").textContent = j.name + ": " + j.result;
+    refresh();
+    setTimeout(refresh, 2500);     // the card turns green a moment later
+  } catch (e) { pmsg.textContent = "" + e; pgo.disabled = false; }
+};
+
+document.getElementById("new").onclick = () => {
+  picker.hidden = false;
+  pq.value = "";
+  pTab = ""; ptab("local");       // always opens on this machine's tree
+  pSel = ""; pSelNode = null;
+  pagent(pAgent);
+  pnewmode(false);
+  pload();
+};
+document.getElementById("pclose").onclick = () => { picker.hidden = true; };
+picker.onclick = (e) => { if (e.target === picker) picker.hidden = true; };
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !picker.hidden) picker.hidden = true;
+});
+
+render(INIT);
+// Kept up to date on its own: it refreshed only on a tap of the icon, so a
+// page left open showed sessions as they were when it was opened. Every
+// 15 seconds while it is in view, and at once on coming back to it. Not
+// while a card is mid-question ("stop?", "restart?") or busy, nor with the
+// folder picker open: the redraw would undo the first tap or the choice.
+const AUTO_REFRESH_MS = 15000;
+function autoRefresh() {
+  if (document.hidden || !picker.hidden || document.querySelector(".arm, .busy")) return;
+  refresh(true);
+}
+setInterval(autoRefresh, AUTO_REFRESH_MS);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) autoRefresh(); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) autoRefresh(); });
+// The icon is the refresh: the whole header used to take the tap, which
+// swallowed the links inside it and left no way to tell a tap from a miss.
+document.getElementById("home").onclick = () => {
+  // Back to the default view: the session list, at the top, up to date.
+  document.getElementById("msg").textContent = "";
+  window.scrollTo(0, 0);
+  refresh();
+};
+</script>
+</body>
+</html>

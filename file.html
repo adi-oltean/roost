@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>roost demo</title>
+<body style="background:#111214;color:#aaa;font:14px system-ui;padding:1rem">loading the demo…
+<script src="demo-data.js"></script><script>
+(async () => {
+  const q = new URLSearchParams(location.search), idx = window.DEMO.pages;
+  const want = Object.keys(idx).filter((k) => k.split("?")[0] === "file");
+  const norm = (s) => { try { return decodeURIComponent(s); } catch (e) { return s; } };
+  const key = want.find((k) => { const kq = new URLSearchParams(k.split("?")[1] || "");
+    return [...q.keys()].length > 0 && [...kq.entries()].every(([a, v]) => norm(q.get(a) || "") === norm(v)) && [...q.keys()].every((a) => kq.has(a)); })
+    || want.find((k) => { const kq = new URLSearchParams(k.split("?")[1] || ""); return ["name", "path"].some((a) => q.get(a) && q.get(a) === kq.get(a)); })
+    || "file?path=%2Fhome%2Fdemo%2Fsrc%2Fatlas%2Fdocs%2Fdesign.md";
+  const html = await (await fetch(idx[key])).text();
+  document.open(); document.write(html); document.close();
+})();
+</script>
